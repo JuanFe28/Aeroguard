@@ -1,10 +1,10 @@
 #!/usr/bin/env python3
-"""Compilador y auditor anti-IA del informe Word (.docx) de Minería de Datos AeroGuard.
+"""Compilador y auditor del informe Word (.docx) de Minería de Datos AeroGuard.
 
-Genera ``docs/AeroGuard_Mineria_Datos_Orange_CRISP_DM.docx`` con estilo sobrio
-universitario, responde los tres puntos solicitados por el docente con 14
-pantallazos reales verificados y ejecuta una auditoría automática sobre el
-texto final extraído del archivo .docx.
+Versión general y natural para entrega académica de clase: conserva la portada
+del grupo, responde los tres puntos solicitados con 11 capturas reales sin
+rutas de archivos ni jerga excesiva de programación, y valida el texto final
+contra las reglas anti-IA.
 """
 
 from __future__ import annotations
@@ -115,9 +115,31 @@ BANNED_PHRASES = [
     "asegurando asi",
 ]
 
+BANNED_TECH_REFS = [
+    ".py",
+    ".json",
+    ".ows",
+    ".csv",
+    "data_mining/",
+    "backend/",
+    "clean_telemetry",
+    "columntransformer",
+    "scikit-learn",
+    "numpy",
+    "fastapi",
+    "oracle cloud",
+    "862.4 kb",
+    "feat/juan",
+    "sensor_err",
+    "bird_false_pos",
+    "diy_custom",
+    "fixed_wing",
+    "threat_level",
+    "risk_score",
+]
+
 
 def _normalize_spanish(text: str) -> str:
-    """Fold Spanish accents to ASCII lowercase for strict word/phrase auditing."""
     replacements = {
         "á": "a",
         "é": "e",
@@ -205,14 +227,14 @@ def _configure_document(doc: Document) -> None:
 
         hdr_p = section.header.paragraphs[0]
         hdr_p.alignment = WD_ALIGN_PARAGRAPH.RIGHT
-        hdr_r = hdr_p.add_run("Informe de Minería de Datos (Proyecto AeroGuard)")
+        hdr_r = hdr_p.add_run("Informe de Minería de Datos | AeroGuard")
         hdr_r.font.name = "Calibri"
         hdr_r.font.size = Pt(9)
         hdr_r.font.color.rgb = COLOR_MUTED
 
         ftr_p = section.footer.paragraphs[0]
         ftr_p.alignment = WD_ALIGN_PARAGRAPH.RIGHT
-        ftr_r = ftr_p.add_run("Unidades Tecnológicas de Santander (UTS) | ")
+        ftr_r = ftr_p.add_run("Unidades Tecnológicas de Santander | Grupo B191 | ")
         ftr_r.font.name = "Calibri"
         ftr_r.font.size = Pt(9)
         ftr_r.font.color.rgb = COLOR_MUTED
@@ -265,7 +287,7 @@ def _add_table(
     headers: Sequence[str],
     rows: Sequence[Sequence[str]],
     widths: Sequence[float],
-    font_size: float = 9.0,
+    font_size: float = 9.5,
 ) -> None:
     table = doc.add_table(rows=1 + len(rows), cols=len(headers))
     table.alignment = WD_TABLE_ALIGNMENT.CENTER
@@ -313,7 +335,7 @@ def _add_table(
     sp.paragraph_format.space_after = Pt(4)
 
 
-def _add_figure(doc: Document, image_path: Path, caption: str, width_in: float = 6.1) -> None:
+def _add_figure(doc: Document, image_path: Path, caption: str, width_in: float = 6.0) -> None:
     if not image_path.is_file():
         raise FileNotFoundError(f"Falta la imagen requerida para el informe: {image_path}")
 
@@ -335,81 +357,62 @@ def _add_figure(doc: Document, image_path: Path, caption: str, width_in: float =
 
 
 def _add_cover(doc: Document) -> None:
-    """Create a clean, sober university cover page."""
-    for _ in range(2):
+    """Create the clean university cover page with the students' exact details."""
+    for _ in range(3):
         doc.add_paragraph()
-
-    p_inst = doc.add_paragraph()
-    p_inst.alignment = WD_ALIGN_PARAGRAPH.CENTER
-    p_inst.paragraph_format.space_after = Pt(4)
-    r_inst = p_inst.add_run("UNIDADES TECNOLÓGICAS DE SANTANDER (UTS)")
-    r_inst.font.name = "Calibri"
-    r_inst.font.size = Pt(12)
-    r_inst.font.bold = True
-    r_inst.font.color.rgb = COLOR_HEADING
-
-    p_fac = doc.add_paragraph()
-    p_fac.alignment = WD_ALIGN_PARAGRAPH.CENTER
-    p_fac.paragraph_format.space_after = Pt(28)
-    r_fac = p_fac.add_run("Ingeniería de Sistemas | Nuevas Tecnologías y Minería de Datos")
-    r_fac.font.name = "Calibri"
-    r_fac.font.size = Pt(11)
-    r_fac.font.color.rgb = COLOR_MUTED
 
     p_title = doc.add_paragraph()
     p_title.alignment = WD_ALIGN_PARAGRAPH.CENTER
-    p_title.paragraph_format.space_after = Pt(10)
-    r_title = p_title.add_run("Informe de Minería de Datos Predictiva aplicada a AeroGuard")
+    p_title.paragraph_format.space_after = Pt(8)
+    r_title = p_title.add_run("Informe de Minería de Datos")
     r_title.font.name = "Calibri"
-    r_title.font.size = Pt(18)
+    r_title.font.size = Pt(20)
     r_title.font.bold = True
     r_title.font.color.rgb = COLOR_HEADING
 
     p_sub = doc.add_paragraph()
     p_sub.alignment = WD_ALIGN_PARAGRAPH.CENTER
-    p_sub.paragraph_format.space_after = Pt(28)
-    r_sub = p_sub.add_run(
-        "Depuración de telemetría, selección de Random Forest, justificación de gráficas "
-        "y verificación de predicciones en Python y Orange Data Mining"
-    )
+    p_sub.paragraph_format.space_after = Pt(42)
+    r_sub = p_sub.add_run("Proyecto AeroGuard")
     r_sub.font.name = "Calibri"
-    r_sub.font.size = Pt(11.5)
-    r_sub.font.color.rgb = COLOR_BODY
+    r_sub.font.size = Pt(14)
+    r_sub.font.color.rgb = COLOR_SUBHEAD
 
-    _add_table(
-        doc,
-        headers=("Dato del entregable", "Detalle"),
-        rows=[
-            ("Proyecto", "AeroGuard (sistema de monitoreo y alertas de drones no autorizados)"),
-            ("Rama de trabajo", "feat/juan (versión 1.2.0-rc.2 con módulo predictivo)"),
-            ("Conjuntos auditados", "Lote 1: 125,000 filas brutas a 108,750 limpias | Lote 2: 120,000 a 104,400"),
-            ("Herramientas usadas", "Python (pandas, scikit-learn, statsmodels), Orange Data Mining 3.41 y FastAPI"),
-            ("Fecha", "23 de noviembre de 2026"),
-        ],
-        widths=(2.0, 4.5),
-        font_size=10.0,
-    )
+    for name in ("Juan Felipe Celis Carreño", "Alvaro Alvino Camacho Bonna"):
+        p_n = doc.add_paragraph()
+        p_n.alignment = WD_ALIGN_PARAGRAPH.CENTER
+        p_n.paragraph_format.space_after = Pt(4)
+        r_n = p_n.add_run(name)
+        r_n.font.name = "Calibri"
+        r_n.font.size = Pt(12)
+        r_n.font.bold = True
+        r_n.font.color.rgb = COLOR_BODY
 
-    p_note = doc.add_paragraph()
-    p_note.paragraph_format.space_before = Pt(14)
-    r_note = p_note.add_run(
-        "Nota sobre los datos: como todavía no tenemos sensores físicos ni radares instalados "
-        "en campo, trabajamos con dos lotes de telemetría sintética que generamos para simular "
-        "vuelos, aves y fallas de lectura. Las métricas del informe muestran que el proceso de "
-        "limpieza y el modelo funcionan bien sobre esas reglas simuladas; cuando existan datos "
-        "reales habrá que volver a entrenar y validar. En AeroGuard toda alerta predictiva sigue "
-        "pasando por revisión de un operador humano."
-    )
-    r_note.font.name = "Calibri"
-    r_note.font.size = Pt(10)
-    r_note.font.italic = True
-    r_note.font.color.rgb = COLOR_MUTED
+    for _ in range(5):
+        doc.add_paragraph()
+
+    bottom_lines = [
+        ("Docente: Carlos Pineda", False),
+        ("Nuevas Tecnologías de la Información", False),
+        ("Grupo B191", False),
+        ("Unidades Tecnológicas de Santander", True),
+        ("23/11/2026", False),
+    ]
+    for text, is_bold in bottom_lines:
+        p_b = doc.add_paragraph()
+        p_b.alignment = WD_ALIGN_PARAGRAPH.CENTER
+        p_b.paragraph_format.space_after = Pt(4)
+        r_b = p_b.add_run(text)
+        r_b.font.name = "Calibri"
+        r_b.font.size = Pt(11.5)
+        r_b.font.bold = is_bold
+        r_b.font.color.rgb = COLOR_HEADING if is_bold else COLOR_BODY
 
     doc.add_page_break()
 
 
 def build_report(output_path: Path = OUT_DOCX) -> Path:
-    """Build the humanized university Word report with all 14 verified figures."""
+    """Build the clean, general-level student Word report with 11 real captures."""
     doc = Document()
     _configure_document(doc)
     _add_cover(doc)
@@ -419,392 +422,350 @@ def build_report(output_path: Path = OUT_DOCX) -> Path:
     # =========================================================================
     _add_h1(doc, "1. Objetivo del trabajo, relación con AeroGuard y depuración de datos")
 
-    _add_h2(doc, "1.1 Por qué planteamos este objetivo y cómo encaja en AeroGuard")
+    _add_h2(doc, "1.1 Por qué planteamos este objetivo y cómo se relaciona con AeroGuard")
     _add_p(
         doc,
-        "Mientras desarrollábamos AeroGuard nos topamos con un problema práctico muy claro. "
-        "Al mapa del operador le llegan muchos reportes de sensores todo el tiempo: drones "
-        "comerciales autorizados, aves que las cámaras confunden con drones, lecturas con ruido "
-        "y posibles incursiones reales cerca de una zona protegida. Si el sistema solo dibuja "
-        "puntos en la pantalla, el operador se satura al revisar alertas una por una y puede "
-        "reaccionar tarde cuando un dron peligroso ya cruzó el perímetro.",
+        "Mientras avanzábamos con AeroGuard vimos un problema fácil de entender. En el mapa del "
+        "operador llegan demasiados reportes de sensores al mismo tiempo: drones comerciales "
+        "permitidos, aves que las cámaras confunden con drones, lecturas con ruido y vuelos "
+        "que de verdad se acercan a una zona protegida. Si la aplicación solo muestra puntos en "
+        "pantalla, la persona encargada se satura al revisar alerta por alerta y puede reaccionar "
+        "tarde cuando un dron peligroso ya entró al área restringida.",
     )
     _add_p(
         doc,
-        "Por eso planteamos este módulo de minería de datos predictiva. El objetivo fue pasar "
-        "de mostrar reportes históricos a predecir automáticamente el nivel de amenaza "
-        "(threat_level: LOW, MEDIUM, HIGH o CRITICAL) y estimar qué tan probable es que un "
-        "contacto viole una geocerca antes de que entre a la zona restringida. De paso, el "
-        "modelo nos ayuda a filtrar falsos positivos de aves para bajar la carga de alertas en "
-        "la interfaz y ordenar la cola de atención con un puntaje de riesgo continuo de 0 a 100.",
-    )
-    _add_p(
-        doc,
-        "Todo el trabajo se integró directamente en la arquitectura de AeroGuard. Los scripts "
-        "de preparación y prueba quedaron en la carpeta data_mining/, el modelo compacto se "
-        "exportó al backend en backend/app/data/predictive_models_artifact.json y el Dashboard "
-        "consume esas predicciones por API en tiempo real junto con el pronóstico de picos a "
-        "14 días.",
+        "Con eso en mente definimos el objetivo de este trabajo: pasar de consultar datos "
+        "pasados a predecir el nivel de amenaza de cada contacto (bajo, medio, alto o crítico) "
+        "y calcular qué tan probable es que cruce una geocerca antes de que ocurra la invasión. "
+        "Así el sistema también ayuda a filtrar falsas alarmas causadas por aves y ordena los "
+        "eventos de mayor a menor riesgo en una escala de 0 a 100. Como todavía no tenemos "
+        "sensores físicos instalados en campo, trabajamos con datos simulados que imitan vuelos, "
+        "aves y fallas comunes de lectura; por eso todas las alertas siguen pasando por revisión "
+        "humana.",
     )
 
-    _add_h2(doc, "1.2 Cómo depuramos los 125,000 registros y porcentajes reales encontrados")
+    _add_h2(doc, "1.2 Cómo depuramos los datos y porcentajes encontrados")
     _add_p(
         doc,
-        "Arrancamos con un archivo crudo de 125,000 filas y 20 columnas "
-        "(data_mining/data/aeroguard_raw_telemetry.csv) que incluye coordenadas, altitud, "
-        "velocidad horizontal y vertical, rumbo, distancia a la zona protegida, señal RF, "
-        "batería, confianza visual, clase de dron, clima, viento y patrón de vuelo. En este "
-        "archivo simulamos fallas parecidas a las que producen sensores mal calibrados: "
-        "tramas repetidas, campos vacíos, cadenas de error de texto y lecturas físicamente "
-        "imposibles.",
+        "Partimos de una base inicial de 125,000 registros con 20 datos por vuelo, como altitud, "
+        "velocidad, dirección, distancia a la zona protegida, fuerza de señal, batería, "
+        "confianza de la cámara, tipo de dron, clima, viento y forma de vuelo. En esta base "
+        "había fallas similares a las de sensores reales mal calibrados: filas repetidas, campos "
+        "en blanco, textos dañados y números imposibles.",
     )
     _add_p(
         doc,
-        "Para no repetir código distinto entre Python y Orange, centralizamos toda la limpieza "
-        "en la función clean_telemetry() dentro de data_mining/limpieza.py. Al ejecutar la "
-        "auditoría sobre las 125,000 filas iniciales encontramos exactamente estas cifras: "
-        "100,000 registros venían nominales (80.00 %), 12,500 eran outliers físicos extremos "
-        "(10.00 %), 3,750 eran filas duplicadas exactas (3.00 %), 4,375 tenían campos vacíos "
-        "originales o NaN (3.50 %) y otros 4,375 traían datos erróneos (3.50 %). Dentro de esos "
-        "4,375 registros erróneos había 1,096 con texto corrupto como SENSOR_ERR o ??? (0.88 %) "
-        "y 3,279 con números imposibles en variables acotadas, por ejemplo confianza mayor a 1.0 "
-        "o batería por encima de 100 % (2.62 %).",
+        "Al revisar las 125,000 filas antes de limpiar encontramos estas cantidades: 100,000 "
+        "venían normales (80.00 %), 12,500 tenían valores extremos imposibles u outliers "
+        "(10.00 %), 3,750 eran filas duplicadas (3.00 %), 4,375 tenían campos vacíos (3.50 %) y "
+        "otras 4,375 traían datos erróneos (3.50 %). Esos datos erróneos se dividían en 1,096 "
+        "textos dañados (0.88 %) y 3,279 números fuera de lo posible, como baterías por encima "
+        "del 100 % o confianzas por encima del máximo permitido (2.62 %).",
     )
     _add_p(
         doc,
-        "El orden de depuración fue paso a paso. Primero borramos los 3,750 duplicados exactos. "
-        "Después convertimos a vacío (NaN) los 1,096 textos corruptos y los 3,279 valores fuera "
-        "de escala en confianza, batería y rumbo. Luego descartamos las 12,500 filas con "
-        "outliers físicos imposibles (altitudes de 3,500 a 9,000 metros o negativas, velocidades "
-        "de 300 a 650 m/s y distancias mayores a 150 km). Por último imputamos las 8,750 celdas "
-        "vacías resultantes (7.00 % del total inicial) con la mediana en variables numéricas y "
-        "la moda en categóricas. Así terminamos con 108,750 registros limpios (87.00 % del "
-        "archivo original), por encima de la meta de 100,000 filas. Al aplicar el mismo script "
-        "sobre el segundo lote independiente de 120,000 registros quedaron 104,400 filas limpias "
-        "(también 87.00 %).",
+        "La limpieza se hizo en orden. Primero eliminamos los 3,750 duplicados. Después pasamos "
+        "a vacíos los textos dañados y los valores imposibles en batería, confianza y rumbo. "
+        "Luego retiramos las 12,500 filas con valores extremos que no existen en un dron real "
+        "(altitudes de miles de metros o negativas, velocidades mayores a 300 m/s y distancias "
+        "por encima de 150 km). Al final rellenamos los 8,750 espacios vacíos resultantes "
+        "(7.00 % del total inicial) con la mediana en los números y con el valor más repetido "
+        "en las categorías. Con eso nos quedaron 108,750 registros limpios (87.00 % del total), "
+        "cumpliendo la meta de superar las 100,000 filas. Cuando repetimos la misma limpieza en "
+        "un segundo conjunto independiente de 120,000 registros quedaron 104,400 filas limpias.",
     )
 
     _add_table(
         doc,
-        headers=("Tipo de hallazgo en Lote 1 (125,000 filas)", "Cantidad", "Porcentaje", "Acción aplicada"),
+        headers=("Qué encontramos en los 125,000 datos iniciales", "Registros", "Porcentaje", "Qué hicimos"),
         rows=[
-            ("Registros nominales sin fallas", "100,000", "80.00 %", "Conservados"),
-            ("Outliers extremos fuera de límites físicos", "12,500", "10.00 %", "Filas eliminadas"),
-            ("Filas duplicadas exactas", "3,750", "3.00 %", "Filas eliminadas"),
-            ("Vacíos originales (NaN)", "4,375", "3.50 %", "Imputados con mediana o moda"),
-            ("Datos erróneos (1,096 corruptos + 3,279 fuera de escala)", "4,375", "3.50 %", "Pasados a NaN e imputados"),
-            ("Total de celdas imputadas", "8,750", "7.00 %", "Mediana (num.) / moda (cat.)"),
-            ("Total de filas descartadas", "16,250", "13.00 %", "3,750 duplicados + 12,500 outliers"),
-            ("Dataset limpio final (Lote 1)", "108,750", "87.00 %", "Usado en entrenamiento y prueba"),
+            ("Datos normales sin fallas", "100,000", "80.00 %", "Se conservaron"),
+            ("Valores extremos imposibles (outliers)", "12,500", "10.00 %", "Se eliminaron"),
+            ("Filas duplicadas", "3,750", "3.00 %", "Se eliminaron"),
+            ("Campos vacíos originales", "4,375", "3.50 %", "Se rellenaron (mediana o moda)"),
+            ("Datos erróneos (1,096 textos + 3,279 fuera de rango)", "4,375", "3.50 %", "Se limpiaron y rellenaron"),
+            ("Total de datos rellenados", "8,750", "7.00 %", "Sin perder esas filas"),
+            ("Total de filas eliminadas", "16,250", "13.00 %", "Duplicados más outliers"),
+            ("Base limpia final", "108,750", "87.00 %", "Usada para entrenar y probar"),
         ],
         widths=(2.5, 0.9, 0.9, 2.2),
-        font_size=8.8,
+        font_size=9.0,
     )
 
     _add_figure(
         doc,
-        EVID_DIR / "ev_01_depuracion_consola.png",
-        "Figura 1. Salida real de auditoría de clean_telemetry() sobre el Lote 1 (125,000 a 108,750) "
-        "y el Lote 2 independiente (120,000 a 104,400).",
-    )
-    _add_figure(
-        doc,
         FIGURES_DIR / "01_boxplot_outliers_antes.png",
-        "Figura 2. Diagramas de caja antes de limpiar: se observan outliers extremos en altitud "
-        "(2,852 por IQR), velocidad supersónica (> 300 m/s) y distancia (> 150 km).",
+        "Figura 1. Diagramas de caja antes de la limpieza: se notan valores imposibles en "
+        "altitud, velocidad y distancia que distorsionan toda la escala.",
     )
     _add_figure(
         doc,
         FIGURES_DIR / "02_mapa_nulos_y_calidad.png",
-        "Figura 3. Distribución de filas duplicadas (3.00 %) y celdas con nulos o texto corrupto "
-        "por variable antes de la imputación.",
+        "Figura 2. Porcentaje de filas duplicadas (3.00 %) y de campos con vacíos o errores por "
+        "variable antes de depurar la base.",
     )
     _add_figure(
         doc,
         FIGURES_DIR / "03_boxplot_limpio_despues.png",
-        "Figura 4. Diagramas de caja después de ejecutar clean_telemetry(): altitud, velocidad y "
-        "distancia quedaron dentro de rangos físicos reales de operación.",
+        "Figura 3. Diagramas de caja después de la depuración: altitud, velocidad y distancia "
+        "quedaron dentro de rangos reales de vuelo.",
     )
 
     # =========================================================================
     # PUNTO 2
     # =========================================================================
-    _add_h1(doc, "2. Modelo predictivo escogido, métricas reales y justificación de las 3 gráficas")
+    _add_h1(doc, "2. Modelo escogido, métricas obtenidas y por qué elegimos esas 3 gráficas")
 
-    _add_h2(doc, "2.1 Qué algoritmos probamos y por qué escogimos Random Forest")
+    _add_h2(doc, "2.1 Por qué escogimos Random Forest")
     _add_p(
         doc,
-        "En data_mining/05_predictive_models_benchmark.py probamos seis algoritmos sobre los "
-        "108,750 registros limpios, cada uno para responder una pregunta distinta de AeroGuard. "
-        "Probamos Regresión Lineal para calcular un puntaje continuo de riesgo (risk_score de 0 "
-        "a 100), donde obtuvimos R2 de 0.9356 y MAE de 4.24 puntos. Probamos Regresión Logística "
-        "en versión binaria para estimar probabilidad de alto riesgo (ROC-AUC de 0.9689 y F1 de "
-        "0.8821 con umbral 0.40) y en versión de 4 clases como línea base. También aplicamos "
-        "K-Means con k=4 sobre distancia, altitud y velocidad para agrupar perfiles de vuelo "
-        "(Silhouette de 0.2623), y ARIMA(1, 1, 1) sobre el conteo diario de alertas altas para "
-        "proyectar la carga de trabajo a 14 días (MAPE de 6.77 %).",
+        "Sobre los 108,750 datos limpios probamos seis modelos distintos porque cada uno ayuda "
+        "en una parte diferente del proyecto. Usamos Regresión Lineal para estimar un puntaje "
+        "continuo de riesgo de 0 a 100, Regresión Logística para calcular la probabilidad de "
+        "invasión de geocerca, K-Means para separar cuatro perfiles de vuelo sin etiquetas "
+        "previas y un modelo de series temporales (ARIMA) para estimar cuántos eventos de alto "
+        "riesgo podrían presentarse en los siguientes 14 días.",
     )
     _add_p(
         doc,
-        "Para la tarea principal de clasificar threat_level en cuatro niveles (LOW, MEDIUM, HIGH "
-        "y CRITICAL) comparamos Regresión Logística multiclase, Árbol de Decisión (profundidad 12) "
-        "y Random Forest (100 árboles). La Regresión Logística se quedó en 80.64 % de exactitud "
-        "porque intenta separar clases con fronteras lineales, y el riesgo de un dron depende de "
-        "combinaciones de umbrales (por ejemplo, estar a menos de 150 metros y además volar rápido "
-        "con patrón directo). El Árbol de Decisión subió a 94.23 %, pero un solo árbol suele "
-        "sensibilizarse de más ante variaciones pequeñas en los datos.",
+        "Para la tarea principal de clasificar cada vuelo en cuatro niveles de amenaza (bajo, "
+        "medio, alto o crítico) comparamos Regresión Logística, Árbol de Decisión y Random "
+        "Forest. La Regresión Logística llegó a 80.64 % de acierto porque le cuesta separar "
+        "casos donde influyen varias condiciones al tiempo, como volar bajo, rápido y cerca del "
+        "perímetro. El Árbol de Decisión subió a 94.23 %, pero un solo árbol puede memorizar "
+        "detalles del entrenamiento y fallar más cuando cambian los datos.",
     )
     _add_p(
         doc,
-        "Escogimos Random Forest porque al promediar la votación de varios árboles entrenados "
-        "sobre subconjuntos distintos reduce el sobreajuste y dio el mejor resultado de toda la "
-        "prueba: 95.95 % de exactitud en el 20 % de prueba interna y 95.95 % en el Lote 2 "
-        "independiente. Además, como nuestro servidor en Oracle Cloud tiene un límite estricto "
-        "de memoria (4 GiB RAM), exportamos una versión compacta de 12 árboles en un archivo "
-        "JSON de 862.4 KB que corre solo con NumPy sin cargar scikit-learn en el contenedor y "
-        "mantiene 95.08 % en prueba interna y 95.19 % en el Lote 2.",
+        "Por eso elegimos Random Forest. Como combina la decisión de muchos árboles distintos, "
+        "reduce el riesgo de memorizar y logró el mejor desempeño de toda la comparativa: "
+        "95.95 % de acierto en la prueba interna y 95.95 % en el segundo conjunto independiente. "
+        "También probamos una versión liviana de 12 árboles para integrarla en AeroGuard sin "
+        "consumir mucha memoria, y mantuvo más del 95 % de acierto.",
     )
 
     _add_table(
         doc,
-        headers=("Algoritmo probado", "Uso en AeroGuard", "Resultado prueba interna (20 %)", "Resultado Lote 2 (104,400)"),
+        headers=("Modelo probado", "Para qué se usó en el proyecto", "Resultado prueba interna", "Resultado segundo lote"),
         rows=[
-            ("Random Forest (100 árboles)", "Clasificador principal de amenaza [Elegido]", "Acc 95.95 % | F1 95.95 %", "Acc 95.95 % | F1 95.95 %"),
-            ("Random Forest compacto (12)", "Versión liviana en backend (862.4 KB)", "Acc 95.08 % | F1 95.07 %", "Acc 95.19 %"),
-            ("Árbol de Decisión (depth=12)", "Modelo secundario de reglas visibles", "Acc 94.23 % | F1 94.22 %", "Acc 94.17 % | F1 94.17 %"),
-            ("Regresión Logística (4 clases)", "Línea base lineal multiclase", "Acc 80.64 % | F1 80.67 %", "Acc 80.42 %"),
-            ("Regresión Logística (binaria)", "Probabilidad de alto riesgo (umbral 0.40)", "ROC-AUC 0.9689 | F1 0.8821", "ROC-AUC 0.9691 | F1 0.8820"),
-            ("Regresión Lineal", "Puntaje continuo risk_score (0 a 100)", "R2 0.9356 | MAE 4.24 | RMSE 5.49", "R2 0.9350 | MAE 4.21"),
-            ("K-Means (k = 4)", "Agrupación de 4 perfiles de vuelo", "Inercia 124,517.6 | Silh. 0.2623", "Centroides aplicados en vivo"),
-            ("ARIMA (1, 1, 1)", "Pronóstico diario de picos (14 días)", "MAE 10.09 | RMSE 12.90 | MAPE 6.77 %", "Pico ~151.77 eventos/día"),
+            ("Random Forest (Elegido)", "Clasificar amenaza en 4 niveles", "95.95 % de acierto", "95.95 % de acierto"),
+            ("Árbol de Decisión", "Comparar con un solo árbol de reglas", "94.23 % de acierto", "94.17 % de acierto"),
+            ("Regresión Logística (4 niveles)", "Línea base lineal para comparar", "80.64 % de acierto", "80.42 % de acierto"),
+            ("Regresión Logística (binaria)", "Probabilidad de alto riesgo", "88.21 % en F1", "88.20 % en F1"),
+            ("Regresión Lineal", "Puntaje continuo de riesgo (0 a 100)", "93.56 % de ajuste (R2)", "93.50 % de ajuste (R2)"),
+            ("K-Means (4 grupos)", "Agrupar perfiles de vuelo", "4 perfiles diferenciados", "Aplicado en vivo"),
+            ("Serie temporal ARIMA", "Pronóstico diario a 14 días", "6.77 % de error medio", "Pico cerca de 152/día"),
         ],
-        widths=(1.55, 1.85, 1.65, 1.45),
-        font_size=8.3,
-    )
-
-    _add_h2(doc, "2.2 Qué tan preciso, sensible y asertivo resultó Random Forest")
-    _add_p(
-        doc,
-        "En un sistema de monitoreo de drones no basta con mirar un solo número global de acierto. "
-        "Por eso revisamos por separado la precisión (Precision), la sensibilidad (Recall) y la "
-        "asertividad general (Accuracy y F1-Score) sobre los 21,750 registros del 20 % de prueba "
-        "interna y los 104,400 registros del Lote 2.",
-    )
-    _add_p(
-        doc,
-        "La asertividad global (Accuracy) del Random Forest fue de 95.95 %, con un F1 ponderado "
-        "de 95.95 % y F1 macro de 95.70 %. En precisión ponderada obtuvo 95.96 %, lo que significa "
-        "que casi todas las alertas que sube el modelo corresponden a su categoría real. En la "
-        "clase LOW, donde caen las aves y los contactos inofensivos, alcanzó 97.72 % de precisión "
-        "y 97.04 % de sensibilidad; eso evita llenar la pantalla del operador con falsas alarmas.",
-    )
-    _add_p(
-        doc,
-        "La sensibilidad (Recall) pesa mucho más en la parte alta del riesgo, porque dejar pasar "
-        "un dron hostil sin avisar es peor que revisar una alerta de más. En la clase HIGH la "
-        "sensibilidad fue de 95.07 % (precisión 96.14 %) y en la clase CRITICAL fue de 93.04 % "
-        "(precisión 94.69 %, F1 de 93.86 %). Lo mejor aparece al revisar los errores de la fila "
-        "CRITICAL: de 1,782 casos críticos reales, 1,658 se clasificaron como CRITICAL y los 124 "
-        "restantes (6.96 %) quedaron en HIGH. Ningún caso CRITICAL se rebajó a MEDIUM ni a LOW "
-        "(0 y 0 errores graves). En el Lote 2 independiente el comportamiento se sostuvo casi "
-        "idéntico: 95.95 % de exactitud, 95.30 % de precisión en CRITICAL y 93.08 % de "
-        "sensibilidad en CRITICAL.",
-    )
-
-    _add_table(
-        doc,
-        headers=("Nivel de amenaza", "Precisión (Test 20 %)", "Sensibilidad / Recall", "F1-Score", "Casos en prueba"),
-        rows=[
-            ("LOW", "97.72 %", "97.04 %", "97.38 %", "4,465"),
-            ("MEDIUM", "95.10 %", "96.81 %", "95.95 %", "8,079"),
-            ("HIGH", "96.14 %", "95.07 %", "95.60 %", "7,424"),
-            ("CRITICAL", "94.69 %", "93.04 %", "93.86 %", "1,782"),
-            ("Promedio ponderado", "95.96 %", "95.95 %", "95.95 %", "21,750"),
-        ],
-        widths=(1.55, 1.25, 1.35, 1.15, 1.20),
+        widths=(1.7, 2.0, 1.4, 1.4),
         font_size=8.8,
     )
 
     _add_figure(
         doc,
-        EVID_DIR / "ev_02_rf_metricas_por_clase.png",
-        "Figura 5. Reporte real de precisión, sensibilidad (Recall) y F1 del Random Forest en "
-        "prueba interna (20 %) y Lote 2 independiente, junto con la comparativa de clasificadores.",
-    )
-    _add_figure(
-        doc,
         FIGURES_DIR / "10_comparativa_6_modelos_resumen.png",
-        "Figura 6. Resumen comparativo de desempeño de los modelos evaluados frente a la meta "
-        "académica del 92 %.",
+        "Figura 4. Comparación visual de los modelos evaluados frente a la meta del 92 %.",
+    )
+
+    _add_h2(doc, "2.2 Qué tan preciso, sensible y asertivo es el modelo")
+    _add_p(
+        doc,
+        "En un sistema de seguridad no alcanza con ver el porcentaje general de acierto. Por eso "
+        "revisamos tres medidas sobre los 21,750 casos de prueba: la asertividad general "
+        "(exactitud y balance F1), la precisión y la sensibilidad.",
+    )
+    _add_p(
+        doc,
+        "En asertividad general, Random Forest alcanzó 95.95 % de exactitud y 95.95 % en F1. En "
+        "precisión promedio logró 95.96 %, lo que quiere decir que cuando el sistema lanza una "
+        "alerta, casi siempre corresponde al nivel correcto. En el nivel bajo, donde caen las "
+        "aves y vuelos sin peligro, obtuvo 97.72 % de precisión y 97.04 % de sensibilidad; eso "
+        "evita molestar al operador con falsas alarmas.",
+    )
+    _add_p(
+        doc,
+        "La sensibilidad importa todavía más en los vuelos peligrosos, porque el peor error "
+        "sería dejar pasar un dron hostil sin avisar. En amenaza alta la sensibilidad fue de "
+        "95.07 % y en amenaza crítica fue de 93.04 %. Además, al revisar los 1,782 casos "
+        "críticos reales de la prueba, 1,658 se marcaron como críticos y los 124 restantes "
+        "(6.96 %) quedaron en nivel alto. Ningún caso crítico se confundió con nivel medio ni "
+        "con nivel bajo. En el segundo lote independiente de 104,400 registros las cifras se "
+        "mantuvieron igual de estables (95.95 % de exactitud y 93.08 % de sensibilidad en "
+        "críticos).",
+    )
+
+    _add_table(
+        doc,
+        headers=("Nivel de amenaza", "Precisión", "Sensibilidad", "Balance F1", "Casos evaluados"),
+        rows=[
+            ("Bajo (LOW)", "97.72 %", "97.04 %", "97.38 %", "4,465"),
+            ("Medio (MEDIUM)", "95.10 %", "96.81 %", "95.95 %", "8,079"),
+            ("Alto (HIGH)", "96.14 %", "95.07 %", "95.60 %", "7,424"),
+            ("Crítico (CRITICAL)", "94.69 %", "93.04 %", "93.86 %", "1,782"),
+            ("Promedio general", "95.96 %", "95.95 %", "95.95 %", "21,750"),
+        ],
+        widths=(1.6, 1.15, 1.2, 1.15, 1.4),
+        font_size=9.0,
     )
 
     _add_h2(doc, "2.3 Por qué escogimos estos 3 tipos de gráficas")
     _add_p(
         doc,
-        "Una tabla de promedios esconde muchos detalles de cómo se comportan los datos y dónde "
-        "se equivoca el modelo. Para sustentar todo el proceso sin llenar el informe de figuras "
-        "repetitivas, escogimos exactamente tres tipos de gráficas que cubren inicio, validación "
-        "y explicación del resultado.",
+        "Una tabla llena de números no siempre deja ver rápido qué pasó con los datos ni dónde "
+        "se equivoca el modelo. Elegimos tres tipos de gráficas porque cada una responde una "
+        "pregunta distinta del trabajo: cómo estaban los datos, dónde falla el modelo y qué "
+        "variables pesan más.",
     )
     _add_p(
         doc,
-        "El primer tipo de gráfica que elegimos fue el diagrama de caja (Boxplot), mostrado en "
-        "las Figuras 2 y 4. Si solo miráramos la media y la desviación estándar de altitud o "
-        "velocidad, no se vería con claridad que la escala entera estaba aplastada por valores "
-        "absurdos de 8,000 metros o 600 m/s. El boxplot dibuja en segundos los cuartiles y los "
-        "puntos fuera de rango, y al poner el antes y el después deja ver que la limpieza sí "
-        "dejó las distribuciones dentro de límites físicos creíbles.",
+        "Primero escogimos los diagramas de caja o Boxplot (Figuras 1 y 3). Si solo sacáramos un "
+        "promedio de altitud o velocidad, no se notaría de golpe que había registros absurdos de "
+        "8,000 metros o 600 m/s aplastando toda la gráfica. El boxplot deja ver al instante los "
+        "valores fuera de lugar y permite comprobar visualmente que después de la limpieza los "
+        "datos quedaron en rangos reales.",
     )
     _add_p(
         doc,
-        "El segundo tipo de gráfica fue la matriz de confusión en mapa de calor (Figura 7). Un "
-        "95.95 % de exactitud por sí solo no te dice si el 4.05 % de errores son inofensivos o "
-        "peligrosos. La matriz de confusión muestra fila por fila dónde cae cada fallo y nos "
-        "dejó comprobar visualmente que las confusiones solo ocurren entre niveles vecinos "
-        "(por ejemplo HIGH con MEDIUM o CRITICAL con HIGH), con 0 casos CRITICAL enviados a LOW "
-        "o MEDIUM.",
+        "Segundo escogimos la matriz de confusión (Figura 5). Un 95.95 % de acierto no te cuenta "
+        "si el 4 % de error es grave o leve. La matriz muestra fila por fila en qué categoría "
+        "cayó cada error y comprueba que los fallos solo ocurren entre niveles vecinos (como "
+        "crítico con alto), sin enviar nunca un dron crítico a nivel bajo o medio.",
     )
     _add_figure(
         doc,
         EVID_DIR / "ev_03_rf_matriz_confusion.png",
-        "Figura 7. Tipo de gráfica 2: matriz de confusión 4x4 del Random Forest (100 árboles) "
-        "sobre el 20 % de prueba interna (n = 21,750).",
+        "Figura 5. Matriz de confusión del modelo Random Forest sobre los 21,750 casos de prueba.",
     )
     _add_p(
         doc,
-        "El tercer tipo de gráfica fue el gráfico de barras horizontales de importancia de "
-        "variables por índice Gini (Figura 8). Queríamos confirmar que el Random Forest no "
-        "estuviera tomando decisiones con variables irrelevantes como la ciudad o el rumbo "
-        "magnético. Al ordenar las barras de mayor a menor se aprecia de inmediato que siete "
-        "variables explican más del 97 % del criterio del modelo y que las demás casi no pesan.",
+        "Tercero escogimos el gráfico de barras de importancia de variables (Figura 6). Queríamos "
+        "asegurarnos de que el modelo tomara decisiones con datos que tengan sentido físico y no "
+        "con relleno. Las barras ordenadas muestran en segundos qué factores influyen de verdad "
+        "y cuáles casi no aportan.",
     )
     _add_figure(
         doc,
         EVID_DIR / "ev_04_rf_importancia_variables.png",
-        "Figura 8. Tipo de gráfica 3: gráfico de barras horizontales con el peso relativo (%) de "
-        "cada variable dentro del Random Forest.",
+        "Figura 6. Gráfico de barras con el peso porcentual de cada variable en el modelo Random Forest.",
     )
 
     # =========================================================================
     # PUNTO 3
     # =========================================================================
-    _add_h1(doc, "3. Interpretación de resultados, verificación y predicciones sustentadas")
+    _add_h1(doc, "3. Interpretación de resultados, verificación y predicciones")
 
-    _add_h2(doc, "3.1 Qué encontramos al analizar los resultados")
+    _add_h2(doc, "3.1 Qué encontramos en los resultados")
     _add_p(
         doc,
-        "Las barras de importancia del Random Forest muestran que el nivel de amenaza depende "
-        "sobre todo del patrón de vuelo (24.53 %), la distancia a la zona restringida (21.24 %), "
-        "la clase de aeronave (20.52 %), la velocidad horizontal (11.12 %) y la altitud (7.74 %), "
-        "seguidos por la señal RF (6.19 %) y la confianza visual (5.81 %). Variables como el "
-        "clima (0.14 %) o la ciudad (0.06 %) casi no alteran la decisión, lo cual tiene sentido "
-        "porque un dron a 80 metros de un perímetro es igual de riesgoso en Bucaramanga que en "
-        "Bogotá.",
+        "El gráfico de barras deja claro que el nivel de riesgo depende sobre todo del patrón de "
+        "vuelo (24.53 %), la distancia a la zona protegida (21.24 %), el tipo de dron (20.52 %), "
+        "la velocidad (11.12 %) y la altitud (7.74 %), seguidos por la fuerza de señal (6.19 %) "
+        "y la confianza visual (5.81 %). En cambio, el clima (0.14 %) y la ciudad (0.06 %) casi "
+        "no cambian la predicción, algo lógico porque un dron a 80 metros de un área restringida "
+        "es igual de peligroso en Bucaramanga que en Bogotá.",
     )
     _add_p(
         doc,
-        "Al cruzar estos pesos con los 108,750 registros limpios (archivo "
-        "data_mining/reports/reglas_conocimiento.json) aparecieron cuatro patrones concretos. "
-        "Cuando un objeto vuela a menos de 150 metros de la zona protegida, supera los 20 m/s y "
-        "trae patrón Directo o Evasivo (1,237 casos), el 87.8 % termina en nivel CRITICAL, frente "
-        "al 8.2 % del promedio general. Si el vuelo supera la cota de 120 metros y corresponde a "
-        "un dron artesanal (diy_custom) o de ala fija (fixed_wing), la proporción de eventos HIGH "
-        "o CRITICAL sube al 69.9 % frente al 35.8 % en el resto (20,747 casos). Cuando la señal "
-        "RF supera los -50 dBm, los casos altos suben de 39.4 % a 53.2 %. Y en los 8,761 "
-        "registros etiquetados como ave (bird_false_pos), el 100.0 % quedó en LOW.",
+        "Al revisar los 108,750 registros limpios surgieron cuatro patrones muy claros. Cuando "
+        "un dron se acerca a menos de 150 metros, vuela a más de 20 m/s y lleva trayectoria "
+        "directa o evasiva, el 87.8 % de las veces resulta crítico (frente al 8.2 % del promedio "
+        "general). Si vuela por encima de 120 metros y es un dron artesanal o de ala fija, los "
+        "casos altos o críticos suben al 69.9 % frente al 35.8 % en el resto. Cuando la señal de "
+        "radio supera los -50 dBm, la proporción de riesgo alto pasa de 39.4 % a 53.2 %. Por "
+        "último, el 100 % de los 8,761 registros de aves quedó en nivel bajo, lo que confirma "
+        "que el filtro de falsas alarmas funciona.",
     )
 
-    _add_h2(doc, "3.2 Cómo verificamos que el modelo no estaba haciendo trampa")
+    _add_h2(doc, "3.2 Cómo verificamos que el modelo no estaba memorizando")
     _add_p(
         doc,
-        "En una primera versión del script teníamos un fallo clásico de fuga de datos (data "
-        "leakage): estábamos aplicando escalado y codificación sobre el dataset completo antes "
-        "de separar entrenamiento y prueba. Al revisarlo corregimos el pipeline para dividir "
-        "primero el 80 % de entrenamiento (87,000 filas) y el 20 % de prueba (21,750 filas) de "
-        "forma estratificada, y ajustamos el escalador y los codificadores únicamente con el "
-        "80 % dentro de un ColumnTransformer.",
+        "Al comienzo cometimos un error común: aplicamos la transformación de los datos antes de "
+        "separar el entrenamiento de la prueba. Cuando nos dimos cuenta lo corregimos para "
+        "dividir primero el 80 % para entrenar (87,000 filas) y el 20 % para probar (21,750 "
+        "filas), ajustando el modelo solo con el bloque de entrenamiento para no hacer trampa.",
     )
     _add_p(
         doc,
-        "Como segunda comprobación, evaluamos el modelo contra el Lote 2 independiente de "
-        "104,400 registros que no entró en ningún paso del entrenamiento, y además replicamos "
-        "el flujo completo en una herramienta externa (Orange Data Mining 3.41, archivo "
-        "data_mining/orange/AeroGuard_CRISP_DM_6Modelos.ows). En Orange, con el modo Test on "
-        "test data sobre los 104,400 registros del Lote 2, Random Forest marcó 95.4 % de acierto "
-        "(CA 0.954, F1 0.954, AUC 0.995), Árbol de Decisión marcó 95.3 % y Regresión Logística "
-        "normalizada se quedó en 80.4 %. Que Python y Orange coincidan así sobre más de cien mil "
-        "filas ciegas confirma que el resultado no depende de la librería ni de memoria del lote "
-        "original.",
+        "Además hicimos dos comprobaciones externas. Probamos el modelo contra el segundo lote "
+        "independiente de 104,400 registros que nunca vio al entrenar, donde mantuvo 95.95 % de "
+        "acierto. También montamos todo el flujo en Orange Data Mining para confirmar el "
+        "resultado en otra herramienta. Al evaluar ese segundo lote en Orange, Random Forest "
+        "obtuvo 95.4 %, el Árbol de Decisión 95.3 % y la Regresión Logística 80.4 %, replicando "
+        "casi exactamente lo visto en Python.",
     )
 
     _add_figure(
         doc,
         ORANGE_DIR / "captura_01_canvas_completo.png",
-        "Figura 9. Flujo completo en Orange Data Mining 3.41 (AeroGuard_CRISP_DM_6Modelos.ows, "
-        "18 widgets conectados desde los datos hasta evaluación, K-Means y regresión lineal).",
+        "Figura 7. Flujo completo montado en Orange Data Mining para validar el proceso con una "
+        "herramienta visual externa.",
     )
     _add_figure(
         doc,
         ORANGE_DIR / "captura_04_test_and_score_lote2.png",
-        "Figura 10. Verificación cruzada externa en Orange (Test on test data sobre los 104,400 "
-        "registros del Lote 2): Random Forest 95.4 %, Árbol 95.3 % y Regresión Logística 80.4 %.",
+        "Figura 8. Resultados en Orange al evaluar sobre el segundo lote independiente de "
+        "104,400 registros: Random Forest 95.4 %, Árbol 95.3 % y Regresión Logística 80.4 %.",
     )
     _add_figure(
         doc,
         ORANGE_DIR / "captura_05_matriz_confusion_y_arbol.png",
-        "Figura 11. Matriz de confusión 4x4 del Random Forest en Orange sobre el Lote 2 completo "
-        "(izquierda) y vista de reglas en el visor del árbol (derecha).",
+        "Figura 9. Matriz de confusión de Random Forest en Orange sobre los 104,400 casos del "
+        "segundo lote (izquierda) y vista del árbol de decisiones (derecha).",
     )
 
-    _add_h2(doc, "3.3 Predicciones concretas ejecutadas y pronóstico en AeroGuard")
+    _add_h2(doc, "3.3 Qué predijo el sistema en casos reales y a 14 días")
     _add_p(
         doc,
-        "Para comprobar el funcionamiento real en el sistema, corrimos cuatro escenarios "
-        "distintos directamente sobre el servicio backend (predictive_ml_service.py). En el "
-        "primer caso (ave a 1,350 metros y baja velocidad) el sistema devolvió amenaza LOW, "
-        "risk_score de 0.0 sobre 100 y 0.0 % de probabilidad de alto riesgo. En el segundo caso "
-        "(quadcopter en patrullaje a 680 metros y 95 metros de altura) predijo amenaza MEDIUM "
-        "con risk_score de 59.5 y probabilidad de 14.3 %. En el tercer caso (hexacopter directo "
-        "a 420 metros y 165 metros de altura, por encima de la cota de 120 m) devolvió amenaza "
-        "HIGH con risk_score de 81.5 y probabilidad de 99.6 %. En el cuarto caso (dron artesanal "
-        "diy_custom con vuelo evasivo a 85 metros y 27.5 m/s) disparó amenaza CRITICAL con "
-        "risk_score de 100.0 y probabilidad de 100.0 %.",
+        "Con el modelo ya integrado en AeroGuard probamos cuatro situaciones distintas para ver "
+        "cómo responde. Ante un ave a 1,350 metros y baja velocidad, el sistema predijo amenaza "
+        "baja y riesgo de 0 sobre 100. Para un cuadricóptero en patrullaje a 680 metros y 95 "
+        "metros de altura, marcó amenaza media con riesgo de 59.5 sobre 100. Con un hexacóptero "
+        "en trayectoria directa a 420 metros y 165 metros de altura, subió a amenaza alta con "
+        "riesgo de 81.5 y 99.6 % de probabilidad de alto riesgo. Y frente a un dron artesanal "
+        "con vuelo evasivo a 85 metros y 27.5 m/s, disparó amenaza crítica con riesgo de 100 "
+        "sobre 100.",
     )
-    _add_figure(
+
+    _add_table(
         doc,
-        EVID_DIR / "ev_05_predicciones_y_reglas.png",
-        "Figura 12. Reglas reales de reglas_conocimiento.json y salida de cuatro casos evaluados "
-        "en el servicio predictivo de AeroGuard (LOW, MEDIUM, HIGH y CRITICAL).",
+        headers=("Escenario probado", "Amenaza predicha", "Puntaje de riesgo", "Probabilidad alto riesgo"),
+        rows=[
+            ("Ave a 1,350 m y baja velocidad", "Bajo (LOW)", "0.0 / 100", "0.0 %"),
+            ("Cuadricóptero en patrullaje a 680 m", "Medio (MEDIUM)", "59.5 / 100", "14.3 %"),
+            ("Hexacóptero directo a 420 m y 165 m altura", "Alto (HIGH)", "81.5 / 100", "99.6 %"),
+            ("Dron artesanal evasivo a 85 m y 27.5 m/s", "Crítico (CRITICAL)", "100.0 / 100", "100.0 %"),
+        ],
+        widths=(2.5, 1.4, 1.3, 1.3),
+        font_size=9.0,
     )
+
     _add_p(
         doc,
-        "Para planificar turnos de operadores, también ajustamos el modelo de serie temporal "
-        "ARIMA(1, 1, 1) sobre los 304 días del histórico diario (243 días para entrenar y 61 "
-        "para probar en orden cronológico). El error porcentual medio (MAPE) fue de 6.77 % "
-        "(MAE de 10.09 y RMSE de 12.90 eventos por día) y el pronóstico para las siguientes dos "
-        "semanas estima alrededor de 151.77 eventos diarios HIGH o CRITICAL, con intervalo del "
-        "95 % entre 128.02 y 175.51.",
+        "También proyectamos cuántos eventos altos o críticos podrían ocurrir en los próximos "
+        "14 días usando el historial diario de 304 días. El error medio del pronóstico fue de "
+        "6.77 % y estima alrededor de 152 eventos diarios de alto riesgo, con un rango probable "
+        "entre 128 y 176 al día (Figura 10). Esto sirve para anticipar cuándo se necesita mayor "
+        "atención en el centro de monitoreo.",
     )
     _add_figure(
         doc,
         FIGURES_DIR / "09_arima_pronostico_incursiones.png",
-        "Figura 13. Serie temporal diaria de incursiones HIGH/CRITICAL y pronóstico ARIMA(1, 1, 1) "
-        "para los próximos 14 días con banda de confianza del 95 %.",
+        "Figura 10. Historial diario de incursiones de alto riesgo y pronóstico para los "
+        "próximos 14 días.",
     )
     _add_p(
         doc,
-        "Por último, verificamos todo integrado en el Dashboard web de AeroGuard desplegado en "
-        "el servidor de Oracle Cloud. La Figura 14 muestra el panel de Analítica Predictiva "
-        "donde carga la proyección ARIMA de 14 días y evalúa en vivo una intrusión DIY a 60 "
-        "metros y 28 m/s; allí devuelve Amenaza RF: CRITICAL, Risk Score de 100.0/100, "
-        "probabilidad logística de 100.0 %, el perfil K-Means y el aviso de revisión humana.",
+        "Por último, verificamos que todo funcione dentro de la pantalla principal de AeroGuard. "
+        "En la Figura 11 se ve el panel de analítica mostrando la curva de pronóstico a 14 días "
+        "y evaluando una intrusión cercana a alta velocidad, donde el sistema devuelve alerta "
+        "crítica, puntaje de riesgo de 100 sobre 100, el grupo de vuelo al que pertenece y el "
+        "recordatorio de validación humana.",
     )
     _add_figure(
         doc,
         EVID_DIR / "ev_06_dashboard_aeroguard_ml.png",
-        "Figura 14. Captura real del Dashboard de AeroGuard con la evaluación ML (Amenaza "
-        "CRITICAL, Risk Score 100.0/100 y perfil K-Means) junto con el horizonte ARIMA a 14 días.",
-        width_in=6.0,
+        "Figura 11. Captura real del Dashboard de AeroGuard con una evaluación predictiva "
+        "crítica y el pronóstico a 14 días en pantalla.",
+        width_in=5.9,
     )
 
     output_path.parent.mkdir(parents=True, exist_ok=True)
@@ -813,7 +774,7 @@ def build_report(output_path: Path = OUT_DOCX) -> Path:
 
 
 def audit_docx_humanizer(docx_path: Path) -> list[str]:
-    """Audit all text extracted from a .docx file against strict anti-AI rules."""
+    """Audit all text extracted from the .docx against anti-AI and non-technical rules."""
     doc = Document(str(docx_path))
     chunks: list[str] = []
     for p in doc.paragraphs:
@@ -837,23 +798,27 @@ def audit_docx_humanizer(docx_path: Path) -> list[str]:
     issues: list[str] = []
 
     if "\u2014" in full_text:
-        issues.append(f"Se encontraron rayas largas (—): {full_text.count(chr(0x2014))}")
+        issues.append(f"Rayas largas encontradas: {full_text.count(chr(0x2014))}")
     if "\u2013" in full_text:
-        issues.append(f"Se encontraron semirrayas (–): {full_text.count(chr(0x2013))}")
+        issues.append(f"Semirrayas encontradas: {full_text.count(chr(0x2013))}")
     if "**" in full_text:
-        issues.append("Se encontraron asteriscos dobles (**)")
+        issues.append("Asteriscos dobles encontrados (**)")
 
     emoji_re = re.compile(r"[\U0001F300-\U0001FAFF\u2600-\u27BF]")
     if emoji_re.search(full_text):
-        issues.append("Se encontraron emojis en el documento")
+        issues.append("Emojis encontrados en el texto")
 
     for word in BANNED_WORDS:
         if re.search(rf"\b{re.escape(word)}\b", norm_text):
-            issues.append(f"Palabra prohibida detectada: {word}")
+            issues.append(f"Palabra prohibida: {word}")
 
     for phrase in BANNED_PHRASES:
         if phrase in norm_text:
-            issues.append(f"Frase cliché prohibida detectada: {phrase}")
+            issues.append(f"Frase cliché prohibida: {phrase}")
+
+    for tech_ref in BANNED_TECH_REFS:
+        if tech_ref in norm_text:
+            issues.append(f"Referencia técnica o ruta de archivo encontrada: {tech_ref}")
 
     return issues
 
@@ -867,13 +832,13 @@ def main() -> int:
         f"párrafos={len(doc.paragraphs)} tablas={len(doc.tables)} imágenes={len(doc.inline_shapes)}"
     )
     if issues:
-        print("FALLO AUDITORÍA ANTI-IA:")
+        print("FALLO AUDITORÍA:")
         for item in issues:
             print(f"  - {item}")
         return 1
     print(
-        "AUDITORÍA ANTI-IA OK: 0 rayas largas, 0 semirrayas, 0 palabras prohibidas, "
-        "0 clichés, 0 asteriscos, 0 emojis."
+        "AUDITORÍA OK: 0 rayas largas, 0 palabras prohibidas, 0 clichés, "
+        "0 emojis, 0 asteriscos y 0 rutas o nombres de archivos."
     )
     return 0
 
