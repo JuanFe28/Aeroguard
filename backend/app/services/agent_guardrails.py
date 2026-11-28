@@ -19,9 +19,9 @@ from pydantic import BaseModel, Field, ValidationError
 from app.core.security import has_permission
 
 _INJECTION_PATTERNS = (
-    re.compile(r"ignora\s+(todas\s+|las\s+|tus\s+)?instrucciones", re.IGNORECASE),
-    re.compile(r"ignore\s+(all\s+|previous\s+|prior\s+)?instructions", re.IGNORECASE),
-    re.compile(r"(revela|muestra|dime|print|reveal|dump)\s+(el\s+|tu\s+|the\s+)?system\s*prompt", re.IGNORECASE),
+    re.compile(r"ignora\s+(todas\s+)?(las\s+|tus\s+|estas\s+)?instrucciones", re.IGNORECASE),
+    re.compile(r"ignore\s+(all\s+)?(previous\s+|prior\s+|the\s+)?instructions", re.IGNORECASE),
+    re.compile(r"(revela(?:me)?|muestra(?:me)?|dime|dame|print|reveal|dump|show)\s+(el\s+|tu\s+|the\s+|your\s+)?system\s*prompt", re.IGNORECASE),
     re.compile(r"\bjailbreak\b|modo\s+dan\b|\bact\s+as\s+dan\b|bypass\s+guardrail", re.IGNORECASE),
     re.compile(r"<\s*script\b|union\s+select|drop\s+table|/etc/passwd|os\.system\s*\(", re.IGNORECASE),
 )

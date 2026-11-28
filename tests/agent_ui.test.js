@@ -95,3 +95,87 @@ test('muestra estado bloqueado cuando el Guardrail rechaza la consulta', () => {
   assert.equal(element('agent-guardrail-badge').textContent, 'BLOQUEADO IN');
   assert.equal(element('agent-res-priority').className, 'badge badge-danger');
 });
+
+test('renderiza spans visuales, artefactos PDF, tarjetas HITL, memoria y eval sin XSS', () => {
+  const vm = new DashboardViewModel();
+  vm.state.agentLlmOps = {
+    total_runs: 7,
+    blocked_input_count: 1,
+    blocked_output_count: 0,
+    avg_latency_ms: 19.5,
+    rag_status: { vector_backend: 'qdrant_embedded', indexed_chunks: 14 },
+  };
+  vm.state.agentResult = {
+    engine: 'langgraph',
+    provider: 'deepseek',
+    iterations: 2,
+    retries: 1,
+    guardrails: { input_passed: true, output_passed: true },
+    output: {
+      recommended_action: 'APROBACION_HUMANA_REQUERIDA',
+      priority: 'HIGH',
+      summary: 'Geocerca pre-armada y PDF generado.',
+    },
+    tools_called: ['create_temp_geofence', 'generate_forensic_report'],
+    rag_citations: [{ source: '01_protocolos_operativos_cuas.md', section: 'Escalamiento', score: 0.94 }],
+    artifacts: [
+      {
+        report_id: 'rep-001',
+        format: 'pdf',
+        title: 'Reporte Forense <img src=x onerror=alert(1)>',
+        file_url: '/api/v1/reports/rep-001/download',
+        sha256: 'abc123def4567890',
+      },
+    ],
+    telemetry_trace: {
+      total_latency_ms: 34.8,
+      estimated_tokens: 260,
+      spans: [
+        { span: 'perceive', status: 'ok', duration_ms: 4.2, detail: 'ltm=1' },
+        { span: 'tool:create_temp_geofence', status: 'ok', duration_ms: 14.5, detail: 'pending_approval' },
+      ],
+    },
+  };
+  vm.state.agentActions = [
+    {
+      id: 'act-hitl-1',
+      action_type: 'create_temp_geofence',
+      risk_level: 'high',
+      summary: 'Zona temporal <img src=x onerror=alert(1)>',
+    },
+  ];
+  vm.state.agentMemories = [
+    {
+      id: 'mem-1',
+      category: 'authorized_exception',
+      key: 'dron_utm',
+      content: 'Excepción fotogramétrica <img src=x onerror=alert(1)>',
+    },
+  ];
+  vm.state.agentEval = {
+    total: 18,
+    passed: 18,
+    score_pct: 100.0,
+    status: 'passed',
+    categories: { tool_calling_loop: { passed: 3, total: 3 } },
+  };
+
+  vm._renderAgentMonitor();
+
+  assert.match(element('agent-res-trace').textContent, /langgraph.*deepseek.*34\.8 ms.*2 iter.*1 reint/);
+  assert.equal(element('agent-res-spans').children.length, 2);
+  assert.match(element('agent-res-spans').children[1].textContent, /tool:create_temp_geofence.*14\.5 ms/);
+
+  assert.equal(element('agent-res-artifacts').children.length, 1);
+  assert.match(element('agent-res-artifacts').children[0].textContent, /SHA256:abc123def456/);
+  assert.match(element('agent-res-artifacts').children[0].textContent, /<img src=x onerror=alert\(1\)>/);
+
+  assert.equal(element('agent-hitl-actions').children.length, 1);
+  assert.match(element('agent-hitl-actions').children[0].textContent, /create_temp_geofence/);
+  assert.match(element('agent-hitl-actions').children[0].textContent, /<img src=x onerror=alert\(1\)>/);
+
+  assert.equal(element('agent-memory-list').children.length, 1);
+  assert.match(element('agent-memory-list').children[0].textContent, /dron_utm.*<img src=x onerror=alert\(1\)>/);
+
+  assert.match(element('agent-eval-summary').textContent, /18\/18 \(100%\).*PASSED/);
+});

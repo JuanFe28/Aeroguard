@@ -281,7 +281,7 @@ export class DashboardView {
         </div>
       </div>
 
-      <!-- Agentic AI Monitor Widget (LangGraph + RAG + Guardrails + LLMOps) -->
+      <!-- Agentic AI Monitor Widget (LangGraph + RAG + Guardrails + HITL + LLMOps) -->
       <div class="card" style="flex-shrink:0;border:1px solid rgba(0,212,255,0.22)" role="region" aria-label="Asistente y Monitor Agéntico IA (LangGraph)">
         <div class="card-header" style="padding-bottom:var(--spacing-xs)">
           <div>
@@ -293,6 +293,14 @@ export class DashboardView {
           <span class="badge badge-info" id="agent-guardrail-badge" style="font-size:10px">LISTO</span>
         </div>
         <div style="padding:var(--spacing-xs) var(--spacing-md) var(--spacing-md);display:flex;flex-direction:column;gap:7px">
+          <div style="display:flex;flex-wrap:wrap;gap:4px" role="group" aria-label="Escenarios rápidos de demostración">
+            <button type="button" class="btn btn-secondary btn-sm" data-agent-scenario="multi_action" style="font-size:10px;padding:3px 7px" title="Ejecuta bucle multi-herramienta: geocerca HITL + PDF forense SHA-256">Geocerca + PDF</button>
+            <button type="button" class="btn btn-secondary btn-sm" data-agent-scenario="prompt_injection" style="font-size:10px;padding:3px 7px" title="Prueba bloqueo automático de Prompt Injection">Prompt Injection</button>
+            <button type="button" class="btn btn-secondary btn-sm" data-agent-scenario="rag_arima" style="font-size:10px;padding:3px 7px" title="Consulta protocolo C-UAS 120 m + pronóstico ARIMA 14d">RAG + ARIMA</button>
+            <button type="button" class="btn btn-secondary btn-sm" data-agent-scenario="memory_site" style="font-size:10px;padding:3px 7px" title="Persiste excepción autorizada en memoria de largo plazo">Guardar Memoria</button>
+            <button type="button" class="btn btn-secondary btn-sm" id="btn-agent-proactive-sim" style="font-size:10px;padding:3px 7px" title="Simula evento CRITICAL y respuesta autónoma proactiva">Simular Crítico</button>
+            <button type="button" class="btn btn-secondary btn-sm" id="btn-agent-eval-run" style="font-size:10px;padding:3px 7px" title="Ejecuta Eval Suite automatizada de 18 casos">Eval 18 casos</button>
+          </div>
           <label for="agent-query-input" style="font-size:11px;color:var(--text-secondary)">Consulta operativa o táctica (verificada por Guardrails)</label>
           <div style="display:flex;gap:6px;flex-wrap:wrap">
             <input type="text" id="agent-query-input" maxlength="500"
@@ -301,7 +309,7 @@ export class DashboardView {
             <button type="button" class="btn btn-secondary btn-sm" id="btn-agent-query" style="font-size:11px" title="Ejecutar grafo LangGraph con RAG, herramientas y guardrails">Consultar Agente</button>
           </div>
           <section id="agent-monitor-result" hidden aria-label="Respuesta y traza del Agente IA"
-            style="border:1px solid rgba(0,212,255,0.2);background:rgba(0,212,255,0.04);border-radius:var(--radius-sm);padding:8px 10px;font-size:11px;display:flex;flex-direction:column;gap:4px">
+            style="border:1px solid rgba(0,212,255,0.2);background:rgba(0,212,255,0.04);border-radius:var(--radius-sm);padding:8px 10px;font-size:11px;display:flex;flex-direction:column;gap:5px">
             <div style="display:flex;justify-content:space-between;align-items:center;gap:6px">
               <strong id="agent-res-action" style="color:var(--text-primary)"></strong>
               <span id="agent-res-priority" class="badge badge-info" style="font-size:10px"></span>
@@ -309,8 +317,21 @@ export class DashboardView {
             <p id="agent-res-summary" style="color:var(--text-secondary);margin:0;line-height:1.45"></p>
             <div id="agent-res-trace" style="font-family:var(--font-mono);font-size:10px;color:var(--text-accent)"></div>
             <div id="agent-res-tools" style="font-size:10px;color:var(--text-muted)"></div>
+            <div id="agent-res-spans" style="display:flex;flex-direction:column;gap:3px"></div>
+            <div id="agent-res-artifacts" style="display:flex;flex-direction:column;gap:4px"></div>
             <ul id="agent-res-citations" style="font-size:10px;color:var(--text-muted);padding-left:16px;margin:2px 0 0"></ul>
           </section>
+          <div style="border-top:1px solid rgba(255,255,255,0.08);padding-top:6px;display:flex;flex-direction:column;gap:5px">
+            <div style="font-size:10px;font-weight:600;color:var(--text-secondary)">Propuestas Human-in-the-Loop (HITL)</div>
+            <div id="agent-hitl-actions" style="display:flex;flex-direction:column;gap:5px;font-size:10px;color:var(--text-muted)"></div>
+          </div>
+          <div style="border-top:1px solid rgba(255,255,255,0.08);padding-top:6px;display:flex;flex-direction:column;gap:4px">
+            <div style="font-size:10px;font-weight:600;color:var(--text-secondary)">Memoria de Largo Plazo del Sitio</div>
+            <ul id="agent-memory-list" style="font-size:10px;color:var(--text-muted);padding-left:14px;margin:0;display:flex;flex-direction:column;gap:3px"></ul>
+          </div>
+          <div id="agent-eval-summary" style="border-top:1px solid rgba(255,255,255,0.08);padding-top:6px;font-size:10px;font-family:var(--font-mono);color:var(--text-secondary)">
+            Eval Suite LLMOps: pendiente de ejecución
+          </div>
         </div>
       </div>
 

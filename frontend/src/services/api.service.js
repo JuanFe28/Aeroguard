@@ -440,6 +440,106 @@ export const AgentService = {
   async mcpListTools() {
     return http.post('/agent/mcp', { jsonrpc: '2.0', id: 1, method: 'tools/list', params: {} });
   },
+  async listActions(status = 'pending_approval', limit = 20) {
+    if (MockService.enabled) {
+      return { status: 'success', data: [] };
+    }
+    return http.get('/agent/actions', { status, limit });
+  },
+  async confirmAction(actionId, payload = { approve: true, note: '' }) {
+    if (MockService.enabled) {
+      return { status: 'success', data: { id: actionId, status: payload.approve ? 'executed' : 'rejected', result: {} } };
+    }
+    return http.post(`/agent/actions/${encodeURIComponent(actionId)}/confirm`, payload);
+  },
+  async listMemory(limit = 20) {
+    if (MockService.enabled) {
+      return { status: 'success', data: [] };
+    }
+    return http.get('/agent/memory', { limit });
+  },
+  async saveMemory(payload) {
+    if (MockService.enabled) {
+      return { status: 'success', data: { saved: true, memory: payload } };
+    }
+    return http.post('/agent/memory', payload);
+  },
+  async deleteMemory(memoryId) {
+    if (MockService.enabled) {
+      return { status: 'success', data: { id: memoryId, is_active: false } };
+    }
+    return http.delete(`/agent/memory/${encodeURIComponent(memoryId)}`);
+  },
+  async simulateProactive(payload = {}) {
+    if (MockService.enabled) {
+      return {
+        status: 'success',
+        data: {
+          proactive: true,
+          status: 'completed',
+          engine: 'langgraph',
+          provider: 'deterministic',
+          guardrails: { input_passed: true, output_passed: true },
+          output: {
+            recommended_action: 'APROBACION_HUMANA_REQUERIDA',
+            priority: 'CRITICAL',
+            summary: 'Simulación proactiva CRITICAL completada con geocerca pre-armada HITL.',
+          },
+          tools_called: ['get_operational_snapshot', 'evaluate_goal_agent', 'predict_telemetry_ml', 'create_temp_geofence'],
+          rag_citations: [{ source: '01_protocolos_operativos_cuas.md', section: 'Escalamiento', score: 0.92 }],
+          proposed_actions: [],
+          artifacts: [],
+          telemetry_trace: { total_latency_ms: 15.0, estimated_tokens: 140, spans: [] },
+        },
+      };
+    }
+    return http.post('/agent/proactive/simulate', payload);
+  },
+  async getLatestEval() {
+    if (MockService.enabled) {
+      return { status: 'success', data: null };
+    }
+    return http.get('/agent/eval/latest');
+  },
+  async runEval() {
+    if (MockService.enabled) {
+      return {
+        status: 'success',
+        data: { total: 18, passed: 18, failed: 0, score_pct: 100.0, status: 'passed', categories: {}, cases: [] },
+      };
+    }
+    return http.post('/agent/eval/run', {});
+  },
+  async downloadArtifact(fileUrl, filename = 'reporte_agente.pdf') {
+    if (MockService.enabled) {
+      const dummyPdf = new Blob(['%PDF-1.4\n%%EOF'], { type: 'application/pdf' });
+      ReportService._triggerDownload(dummyPdf, filename);
+      return { filename, sha256: 'DEMO-SHA256' };
+    }
+    const safePath = String(fileUrl || '').trim();
+    if (!safePath.startsWith('/api/v1/')) {
+      throw new Error('Ruta de artefacto no permitida.');
+    }
+    const baseOrigin = API_BASE.replace(/\/api\/v1\/?$/, '');
+    const resolvedUrl = `${baseOrigin}${safePath}`;
+    const token = AuthService.getToken();
+    const headers = {};
+    if (token) headers['Authorization'] = `Bearer ${token}`;
+
+    const res = await fetch(resolvedUrl, { headers });
+    if (!res.ok) {
+      throw new Error('No se pudo descargar el reporte forense del agente.');
+    }
+    const blob = await res.blob();
+    const cd = res.headers.get('Content-Disposition');
+    const match = cd?.match(/filename="?([^"]+)"?/);
+    const finalName = match?.[1] || filename;
+    ReportService._triggerDownload(blob, finalName);
+    return {
+      filename: finalName,
+      sha256: res.headers.get('X-Report-Sha256') || res.headers.get('X-Content-SHA256') || '',
+    };
+  },
 };
 
 // ============================================================

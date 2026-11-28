@@ -15,6 +15,7 @@ from app.core.security import require_permission
 from app.core.validation import StrictJsonRoute, UUIDText, valid_uuid
 from app.models.models import AgentMessage, AgentSession, AgentTrace
 from app.services.agent_actions_service import confirm_action, list_actions
+from app.services.agent_eval_service import get_latest_eval_report, run_agent_eval_suite
 from app.services.agent_graph_service import (
     agent_graph_service,
     run_proactive_critical_response,
@@ -352,6 +353,17 @@ async def agent_llmops_summary(
 async def reindex_rag_corpus(current_user=Depends(require_permission("config:write"))):
     info = agent_rag_service.reindex_corpus()
     return {"status": "success", "data": info}
+
+
+@router.get("/eval/latest", summary="Consultar último reporte de evaluación automatizada LLMOps")
+async def get_agent_eval_latest(current_user=Depends(require_permission("alerts:read"))):
+    return {"status": "success", "data": get_latest_eval_report()}
+
+
+@router.post("/eval/run", summary="Ejecutar Eval Suite LLMOps (18 casos en entorno aislado)")
+async def trigger_agent_eval(current_user=Depends(require_permission("alerts:write"))):
+    report = await run_agent_eval_suite(run_by=current_user.username)
+    return {"status": "success", "data": report}
 
 
 @router.post("/mcp", summary="Adaptador JSON-RPC 2.0 MCP completo (Tools + Resources + Prompts)")

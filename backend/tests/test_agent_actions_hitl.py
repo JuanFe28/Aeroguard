@@ -492,3 +492,31 @@ def test_mcp_complete_tools_resources_and_prompts(isolated_client: TestClient):
     )
     assert mcp_ok.status_code == 200
     assert mcp_ok.json()["result"]["content"][0]["json"]["proposed"] is True
+
+
+def test_agent_eval_suite_endpoints_and_score(isolated_client: TestClient):
+    # Analista no tiene alerts:write para disparar la evaluación
+    forb = isolated_client.post("/api/v1/agent/eval/run", headers=ANALYST_AUTH)
+    assert forb.status_code == 403
+
+    # Operador sí puede disparar evaluación aislada LLMOps de 18 casos
+    res = isolated_client.post("/api/v1/agent/eval/run", headers=OPERATOR_AUTH)
+    assert res.status_code == 200
+    data = res.json()["data"]
+    assert data["total"] == 18
+    assert data["score_pct"] >= 95.0
+    assert data["status"] == "passed"
+    assert {
+        "tool_calling_loop",
+        "rag_grounding",
+        "memory_short_long",
+        "security_guardrails",
+        "rbac_and_hitl",
+        "mcp_and_zero_hallucination",
+    }.issubset(data["categories"].keys())
+
+    # Analista puede consultar el último reporte cacheado
+    latest = isolated_client.get("/api/v1/agent/eval/latest", headers=ANALYST_AUTH)
+    assert latest.status_code == 200
+    assert latest.json()["data"]["total"] == 18
+    assert latest.json()["data"]["score_pct"] >= 95.0
