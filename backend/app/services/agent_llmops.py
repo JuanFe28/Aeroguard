@@ -87,6 +87,8 @@ async def persist_agent_trace(
     total_latency_ms: float,
     estimated_tokens: int,
     status: str,
+    spans_json: Sequence[Mapping[str, Any]] | None = None,
+    retries: int = 0,
 ) -> AgentTrace:
     """Guarda la traza auditable del ciclo agéntico en BD y dispara hook OTLP opcional."""
     trace = AgentTrace(
@@ -101,6 +103,8 @@ async def persist_agent_trace(
         rag_hits=rag_hits,
         tools_called=list(tools_called),
         node_latencies_ms=dict(node_latencies_ms),
+        spans_json=[dict(s) for s in (spans_json or [])],
+        retries=int(retries),
         total_latency_ms=round(float(total_latency_ms), 2),
         estimated_tokens=int(estimated_tokens),
         status=status,
@@ -176,6 +180,9 @@ async def get_llmops_summary(db: AsyncSession) -> dict[str, Any]:
                 "guardrail_out_passed": t.guardrail_out_passed,
                 "rag_hits": t.rag_hits,
                 "tools_called": t.tools_called,
+                "node_latencies_ms": t.node_latencies_ms or {},
+                "spans_json": t.spans_json or [],
+                "retries": int(t.retries or 0),
                 "total_latency_ms": t.total_latency_ms,
                 "estimated_tokens": t.estimated_tokens,
                 "created_at": t.created_at.isoformat() if t.created_at else None,

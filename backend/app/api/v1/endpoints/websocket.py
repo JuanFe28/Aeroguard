@@ -221,3 +221,14 @@ async def broadcast_sensor_update(sensor_data: dict):
         "type": "sensor_update",
         "data": sensor_data,
     }, required_permission="sensors:read")
+
+
+async def broadcast_agent_event(event_type: str, payload: dict):
+    """Retransmite eventos agénticos en vivo (proactivos, HITL o geocercas dinámicas)."""
+    await manager.broadcast(
+        {
+            "type": event_type,
+            "data": payload,
+        },
+        required_permission="alerts:read",
+    )

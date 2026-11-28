@@ -5,12 +5,13 @@ Gestión del ciclo de vida de alertas: emisión, asignación, resolución y noti
 
 from typing import List, Optional
 from datetime import datetime, timezone
-from fastapi import APIRouter, Depends, HTTPException, Query, status
+from fastapi import APIRouter, BackgroundTasks, Depends, HTTPException, Query, status
 from pydantic import BaseModel, Field, ConfigDict
 from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy import select, desc
 import structlog
 
+from app.core.config import settings
 from app.core.database import get_db
 from app.core.security import get_current_user, require_permission
 from app.models.models import Alert, AlertStatus, AlertSeverity, AlertType
@@ -56,12 +57,14 @@ async def list_alerts(
 @router.post("", status_code=status.HTTP_201_CREATED, summary="Generar alerta (RF-013)")
 async def create_alert(
     body: AlertCreateSchema,
+    background_tasks: BackgroundTasks,
     db: AsyncSession = Depends(get_db),
     current_user = Depends(require_permission("alerts:write")),
 ):
     """Crea una nueva alerta de seguridad."""
     from app.models.models import Detection
-    if body.detection_id and await db.get(Detection, body.detection_id) is None:
+    det = await db.get(Detection, body.detection_id) if body.detection_id else None
+    if body.detection_id and det is None:
         raise HTTPException(404, 'Detección no encontrada.')
     alert = Alert(
         detection_id=body.detection_id,
@@ -74,6 +77,21 @@ async def create_alert(
     db.add(alert)
     await db.commit()
     await db.refresh(alert)
+
+    if body.severity == AlertSeverity.CRITICAL and settings.AGENT_ENABLED and settings.AGENT_PROACTIVE_ENABLED:
+        from app.services.agent_graph_service import run_proactive_critical_response
+
+        ctx = {
+            "source": "alert",
+            "alert_id": alert.id,
+            "drone_id": f"ALT-{alert.id[:8]}",
+            "latitude": float(det.latitude) if det else 7.1254,
+            "longitude": float(det.longitude) if det else -73.1198,
+            "altitude_m": float(det.altitude) if det else 170.0,
+            "speed_ms": float(det.speed) if det else 25.0,
+            "distance_to_zone_m": 90.0,
+        }
+        background_tasks.add_task(run_proactive_critical_response, ctx)
     return alert
 
 

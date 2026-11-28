@@ -177,6 +177,11 @@ class AgentRagService:
         self._indexed_chunks: int = 0
         self._active_path: str | None = None
 
+    @property
+    def corpus_dir(self) -> Path:
+        """Directorio activo del corpus documental C-UAS."""
+        return self._corpus_dir()
+
     def _corpus_dir(self) -> Path:
         if settings.RAG_CORPUS_DIR:
             return Path(settings.RAG_CORPUS_DIR)

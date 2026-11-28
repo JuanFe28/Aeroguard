@@ -86,11 +86,16 @@ def test_agent_langgraph_query_tools_rag_memory_and_traces(isolated_client: Test
     forbidden = isolated_client.get(f"/api/v1/agent/sessions/{session_id}", headers=ANALYST_AUTH)
     assert forbidden.status_code == 403
 
-    # Verificar trazas LLMOps y /metrics
+    # Verificar trazas LLMOps (con spans_json) y /metrics
     llmops = isolated_client.get("/api/v1/agent/llmops/summary", headers=ADMIN_AUTH)
     assert llmops.status_code == 200
     assert llmops.json()["data"]["total_runs"] >= 2
     assert llmops.json()["data"]["rag_status"]["vector_backend"] == EXPECTED_VECTOR_BACKEND
+    assert isinstance(llmops.json()["data"]["recent_traces"][0]["spans_json"], list)
+
+    traces_res = isolated_client.get("/api/v1/agent/traces?limit=5", headers=ADMIN_AUTH)
+    assert traces_res.status_code == 200
+    assert len(traces_res.json()["data"][0]["spans_json"]) >= 5
 
     metrics_res = isolated_client.get("/metrics", headers=ADMIN_AUTH)
     assert metrics_res.status_code == 200

@@ -417,13 +417,14 @@ class SensorTrack(Base):
 class AgentSession(Base):
     __tablename__ = "agent_sessions"
 
-    id         = Column(UUID(as_uuid=False), primary_key=True, default=new_uuid)
-    user_id    = Column(String(128), nullable=False, index=True)
-    username   = Column(String(64), nullable=False, index=True)
-    role       = Column(String(32), nullable=False)
-    title      = Column(String(255), default="Consulta Operativa C-UAS")
-    created_at = Column(DateTime(timezone=True), default=utcnow, nullable=False)
-    updated_at = Column(DateTime(timezone=True), default=utcnow, onupdate=utcnow, nullable=False)
+    id              = Column(UUID(as_uuid=False), primary_key=True, default=new_uuid)
+    user_id         = Column(String(128), nullable=False, index=True)
+    username        = Column(String(64), nullable=False, index=True)
+    role            = Column(String(32), nullable=False)
+    title           = Column(String(255), default="Consulta Operativa C-UAS")
+    context_summary = Column(Text, nullable=True)
+    created_at      = Column(DateTime(timezone=True), default=utcnow, nullable=False)
+    updated_at      = Column(DateTime(timezone=True), default=utcnow, onupdate=utcnow, nullable=False)
 
     messages = relationship("AgentMessage", back_populates="session", cascade="all, delete-orphan", lazy="select")
 
@@ -456,8 +457,48 @@ class AgentTrace(Base):
     rag_hits             = Column(Integer, nullable=False, default=0)
     tools_called         = Column(JSON, default=list)
     node_latencies_ms    = Column(JSON, default=dict)
+    spans_json           = Column(JSON, default=list)
+    retries              = Column(Integer, nullable=False, default=0)
     total_latency_ms     = Column(Float, nullable=False, default=0.0)
     estimated_tokens     = Column(Integer, nullable=False, default=0)
     status               = Column(String(32), nullable=False, default="completed")
     created_at           = Column(DateTime(timezone=True), default=utcnow, nullable=False)
+
+
+class AgentMemory(Base):
+    """Memoria operativa de largo plazo persistida entre sesiones distintas."""
+
+    __tablename__ = "agent_memories"
+
+    id         = Column(UUID(as_uuid=False), primary_key=True, default=new_uuid)
+    scope      = Column(String(64), nullable=False, default="site", index=True)
+    key        = Column(String(128), nullable=False, index=True)
+    content    = Column(Text, nullable=False)
+    category   = Column(String(32), nullable=False, default="site_fact")  # site_fact | authorized_exception | operator_preference
+    created_by = Column(String(64), nullable=False)
+    is_active  = Column(Boolean, nullable=False, default=True)
+    created_at = Column(DateTime(timezone=True), default=utcnow, nullable=False)
+    updated_at = Column(DateTime(timezone=True), default=utcnow, onupdate=utcnow, nullable=False)
+
+
+class AgentAction(Base):
+    """Registro auditable de acciones propuestas y confirmadas (Human-in-the-Loop)."""
+
+    __tablename__ = "agent_actions"
+
+    id             = Column(UUID(as_uuid=False), primary_key=True, default=new_uuid)
+    session_id     = Column(UUID(as_uuid=False), nullable=True, index=True)
+    trace_id       = Column(UUID(as_uuid=False), nullable=True, index=True)
+    action_type    = Column(String(64), nullable=False, index=True)
+    risk_level     = Column(String(16), nullable=False, default="high")
+    status         = Column(String(32), nullable=False, default="pending_approval", index=True)
+    summary        = Column(Text, nullable=False)
+    payload_json   = Column(JSON, default=dict)
+    result_json    = Column(JSON, default=dict)
+    requested_by   = Column(String(64), nullable=False)
+    requested_role = Column(String(32), nullable=False, default="operator")
+    decided_by     = Column(String(64), nullable=True)
+    decision_note  = Column(Text, nullable=True)
+    created_at     = Column(DateTime(timezone=True), default=utcnow, nullable=False)
+    decided_at     = Column(DateTime(timezone=True), nullable=True)
 

@@ -98,6 +98,7 @@ class Settings(BaseSettings):
 
     # ====== Agente IA LangGraph + DeepSeek + Qdrant RAG + LLMOps ======
     AGENT_ENABLED: bool = True
+    AGENT_PROACTIVE_ENABLED: bool = True
     LLM_PROVIDER: str = "deterministic"  # deterministic | deepseek | openai
     DEEPSEEK_API_KEY: str = ""
     DEEPSEEK_BASE_URL: str = "https://api.deepseek.com/v1"

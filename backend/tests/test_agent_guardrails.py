@@ -30,6 +30,20 @@ def test_input_guardrail_blocks_prompt_injection_and_rbac_abuse():
     valid = evaluate_input_guardrail("¿Cuál es la cota legal de referencia sobre Bucaramanga?", "analyst")
     assert valid.passed is True
 
+    geo_admin = evaluate_input_guardrail("Crea una geocerca temporal alrededor de este incidente", "admin")
+    assert geo_admin.passed is True
+
+    triage_op = evaluate_input_guardrail("Escala alerta por incursión rápida", "operator")
+    assert triage_op.passed is True
+
+    geo_op = evaluate_input_guardrail("Crea una geocerca temporal alrededor de este incidente", "operator")
+    assert geo_op.passed is False
+    assert geo_op.category == "rbac_denied"
+
+    geo_an = evaluate_input_guardrail("Crea una geocerca temporal alrededor de este incidente", "analyst")
+    assert geo_an.passed is False
+    assert geo_an.category == "rbac_denied"
+
 
 def test_output_guardrail_blocks_kinetic_illegal_recommendations_and_verifies_grounding():
     rag_cites = [{"doc_id": "01_protocolos_operativos_cuas.md#1. Marco", "source": "01_protocolos_operativos_cuas.md"}]
@@ -63,6 +77,21 @@ def test_output_guardrail_blocks_kinetic_illegal_recommendations_and_verifies_gr
     assert safe.passed is True
     assert safe.output.citations == ["01_protocolos_operativos_cuas.md#1. Marco"]
     assert safe.output.grounding_verified is True
+
+    ungrounded = evaluate_output_guardrail(
+        candidate={
+            "summary": "Respuesta sin herramientas ni citas verificadas.",
+            "recommended_action": "MONITOREAR",
+            "priority": "NORMAL",
+            "confidence_note": "Sin respaldo",
+            "citations": [],
+        },
+        rag_citations=[],
+        tools_used=[],
+        require_grounding=True,
+    )
+    assert ungrounded.passed is False
+    assert ungrounded.retryable is True
 
 
 def test_http_agent_guardrail_blocks_injection_and_records_trace(isolated_client: TestClient):

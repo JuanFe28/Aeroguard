@@ -1,47 +1,60 @@
 """
-AeroGuard — Orquestador Agéntico LangGraph (LLM + Herramientas + Memoria + Bucle)
+AeroGuard — Orquestador Agéntico LangGraph con Bucle Real de Decisión
 
-Flujo de producción explícito:
-  perceive -> guardrail_in -> (blocked -> finalize_blocked | ok -> retrieve_rag
-  -> plan_and_tools -> reason_llm -> guardrail_out) -> persist_and_trace -> END
+Ciclo explícito (StateGraph + espejo secuencial si falta wheel opcional):
+  perceive -> guardrail_in
+    |-- blocked -> finalize_blocked -> persist_and_trace -> END
+    |-- allowed -> retrieve_rag -> agent_decide
+                     ^                 |  |
+                     | (tool_calls)    |  +--> execute_tools --+
+                     +-----------------+                       |
+                     ^                                         v
+                     +-- retry (<2) <-- guardrail_out <--------+
+                                             |
+                                             v
+                                     persist_and_trace -> END
 
-Soporta DeepSeek API (OpenAI-compatible) con fallback determinista local automático.
+Soporta DeepSeek API con native tool-calling (sin `response_format` durante el loop
+de herramientas) y planificador multi-paso determinista offline automático.
 """
 
 from __future__ import annotations
 
 import json
+import re
 import time
+import unicodedata
 from datetime import datetime, timezone
 from typing import Any, Literal, Mapping, Optional, TypedDict
 
 import httpx
 import structlog
-from sqlalchemy import desc, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from app.core import database
 from app.core.config import settings
-from app.core.security import has_permission
-from app.models.models import AgentMessage, AgentSession
+from app.models.models import AgentAction, AgentMessage, AgentSession
 from app.services.agent_guardrails import evaluate_input_guardrail, evaluate_output_guardrail
 from app.services.agent_llmops import persist_agent_trace, record_agent_metrics
-from app.services.agent_rag_service import agent_rag_service
-from app.services.agent_tools import (
-    run_dispatch_soar_tool,
-    run_forecast_tool,
-    run_goal_agent_tool,
-    run_operational_snapshot_tool,
-    run_predictive_ml_tool,
+from app.services.agent_memory_service import (
+    compact_session_if_needed,
+    load_session_context,
+    recall_site_memories,
 )
+from app.services.agent_rag_service import agent_rag_service
+from app.services.agent_tools import OPENAI_TOOL_DEFINITIONS, execute_tool_call
 
 logger = structlog.get_logger(__name__)
+
+MAX_TOOL_ITERATIONS = 4
+MAX_GUARDRAIL_RETRIES = 2
 
 try:
     from langchain_core.runnables import RunnableConfig
     from langgraph.graph import END, StateGraph
 
     HAS_LANGGRAPH = True
-except ImportError:  # pragma: no cover - fallback solo si falta wheel opcional
+except ImportError:  # pragma: no cover
     RunnableConfig = dict  # type: ignore[misc, assignment]
     END = "__end__"
     StateGraph = None
@@ -57,21 +70,34 @@ class AgentGraphState(TypedDict, total=False):
     telemetry: Optional[dict[str, Any]]
     zone: Optional[dict[str, Any]]
     dispatch_event: bool
+    proactive: bool
     memory_history: list[dict[str, str]]
+    context_summary: Optional[str]
+    long_term_memories: list[dict[str, Any]]
     guardrail_in_passed: bool
     guardrail_in_category: str
     guardrail_in_reason: str
     rag_citations: list[dict[str, Any]]
+    llm_messages: list[dict[str, Any]]
+    pending_tool_calls: list[dict[str, Any]]
+    iteration: int
+    guardrail_retries: int
+    guardrail_feedback: str
     tools_called: list[str]
     tool_outputs: dict[str, Any]
+    proposed_actions: list[dict[str, Any]]
+    artifacts: list[dict[str, Any]]
+    memory_saved: list[str]
     candidate_output: dict[str, Any]
     provider: str
     estimated_tokens: int
     guardrail_out_passed: bool
+    guardrail_out_retryable: bool
     guardrail_out_reason: str
     final_output: dict[str, Any]
     status: str
     node_latencies_ms: dict[str, float]
+    spans: list[dict[str, Any]]
     total_latency_ms: float
     trace_id: Optional[str]
     vector_backend: str
@@ -81,33 +107,88 @@ def _elapsed_ms(start: float) -> float:
     return round((time.perf_counter() - start) * 1000.0, 2)
 
 
+def _ascii_lower(text: str) -> str:
+    decomposed = unicodedata.normalize("NFKD", text or "")
+    return "".join(ch for ch in decomposed if not unicodedata.combining(ch)).lower()
+
+
+def _append_span(
+    spans: Optional[list[dict[str, Any]]],
+    *,
+    span: str,
+    status: str,
+    duration_ms: float,
+    detail: str = "",
+) -> list[dict[str, Any]]:
+    out = list(spans or [])
+    out.append(
+        {
+            "span": span,
+            "status": status,
+            "duration_ms": duration_ms,
+            "detail": detail[:220],
+        }
+    )
+    return out
+
+
+def _accumulate_latency(lat: Optional[dict[str, float]], key: str, ms: float) -> dict[str, float]:
+    out = dict(lat or {})
+    out[key] = round(float(out.get(key, 0.0)) + ms, 2)
+    return out
+
+
 def _route_after_guardrail_in(state: AgentGraphState) -> Literal["blocked", "allowed"]:
     return "allowed" if state.get("guardrail_in_passed") else "blocked"
+
+
+def _route_after_agent_decide(state: AgentGraphState) -> Literal["execute_tools", "guardrail_out"]:
+    pending = state.get("pending_tool_calls") or []
+    iteration = int(state.get("iteration", 0))
+    if pending and iteration < MAX_TOOL_ITERATIONS:
+        return "execute_tools"
+    return "guardrail_out"
+
+
+def _route_after_guardrail_out(state: AgentGraphState) -> Literal["retry_decide", "persist"]:
+    if (
+        not state.get("guardrail_out_passed", True)
+        and state.get("guardrail_out_retryable", False)
+        and int(state.get("guardrail_retries", 0)) < MAX_GUARDRAIL_RETRIES
+    ):
+        return "retry_decide"
+    return "persist"
 
 
 async def _node_perceive(state: AgentGraphState, config: RunnableConfig) -> dict[str, Any]:
     t0 = time.perf_counter()
     cfg = (config or {}).get("configurable", {})
     db: Optional[AsyncSession] = cfg.get("db")
-    history: list[dict[str, str]] = []
-    session_id = state.get("session_id")
 
-    if db is not None and session_id:
-        sess = await db.get(AgentSession, session_id)
-        if sess is not None and (sess.user_id == state["user_id"] or state["user_role"] == "admin"):
-            msgs = (
-                await db.execute(
-                    select(AgentMessage)
-                    .where(AgentMessage.session_id == session_id)
-                    .order_by(desc(AgentMessage.created_at))
-                    .limit(4)
-                )
-            ).scalars().all()
-            history = [{"sender": m.sender, "content": m.content[:300]} for m in reversed(msgs)]
+    ctx = await load_session_context(
+        db,
+        session_id=state.get("session_id"),
+        user_id=state["user_id"],
+        user_role=state.get("user_role", "analyst"),
+    )
+    ltm = await recall_site_memories(db, query=state.get("query", ""), limit=5)
 
-    lat = dict(state.get("node_latencies_ms") or {})
-    lat["perceive"] = _elapsed_ms(t0)
-    return {"memory_history": history, "node_latencies_ms": lat}
+    ms = _elapsed_ms(t0)
+    lat = _accumulate_latency(state.get("node_latencies_ms"), "perceive", ms)
+    spans = _append_span(
+        state.get("spans"),
+        span="perceive",
+        status="ok",
+        duration_ms=ms,
+        detail=f"hist={len(ctx['history'])}, ltm={len(ltm)}, resumen={'si' if ctx['context_summary'] else 'no'}",
+    )
+    return {
+        "memory_history": ctx["history"],
+        "context_summary": ctx["context_summary"],
+        "long_term_memories": ltm,
+        "node_latencies_ms": lat,
+        "spans": spans,
+    }
 
 
 async def _node_guardrail_in(state: AgentGraphState, config: RunnableConfig) -> dict[str, Any]:
@@ -117,14 +198,22 @@ async def _node_guardrail_in(state: AgentGraphState, config: RunnableConfig) -> 
         user_role=state.get("user_role", "analyst"),
         dispatch_requested=bool(state.get("dispatch_event", False)),
     )
-    lat = dict(state.get("node_latencies_ms") or {})
-    lat["guardrail_in"] = _elapsed_ms(t0)
+    ms = _elapsed_ms(t0)
+    lat = _accumulate_latency(state.get("node_latencies_ms"), "guardrail_in", ms)
+    spans = _append_span(
+        state.get("spans"),
+        span="guardrail_in",
+        status="ok" if res.passed else "blocked",
+        duration_ms=ms,
+        detail=res.category,
+    )
     return {
         "guardrail_in_passed": res.passed,
         "guardrail_in_category": res.category,
         "guardrail_in_reason": res.reason,
         "query": res.sanitized_query or state.get("query", ""),
         "node_latencies_ms": lat,
+        "spans": spans,
     }
 
 
@@ -138,22 +227,37 @@ async def _node_finalize_blocked(state: AgentGraphState, config: RunnableConfig)
         "confidence_note": f"Guardrail de entrada activado ({state.get('guardrail_in_category', 'policy')}).",
         "citations": [],
         "tools_used": [],
+        "proposed_actions": [],
+        "artifacts": [],
+        "memory_saved": [],
         "human_review_required": True,
         "grounding_verified": True,
     }
-    lat = dict(state.get("node_latencies_ms") or {})
-    lat["finalize_blocked"] = _elapsed_ms(t0)
+    ms = _elapsed_ms(t0)
+    lat = _accumulate_latency(state.get("node_latencies_ms"), "finalize_blocked", ms)
+    spans = _append_span(
+        state.get("spans"),
+        span="finalize_blocked",
+        status="blocked",
+        duration_ms=ms,
+        detail=str(state.get("guardrail_in_category", "policy")),
+    )
     return {
         "final_output": blocked_out,
         "guardrail_out_passed": True,
+        "guardrail_out_retryable": False,
         "guardrail_out_reason": "blocked_at_input",
         "provider": "guardrail_policy",
         "status": "blocked_input",
         "rag_citations": [],
         "tools_called": [],
         "tool_outputs": {},
+        "proposed_actions": [],
+        "artifacts": [],
+        "memory_saved": [],
         "estimated_tokens": 0,
         "node_latencies_ms": lat,
+        "spans": spans,
     }
 
 
@@ -161,73 +265,197 @@ async def _node_retrieve_rag(state: AgentGraphState, config: RunnableConfig) -> 
     t0 = time.perf_counter()
     citations = agent_rag_service.search(state["query"], top_k=4)
     st = agent_rag_service.status()
-    lat = dict(state.get("node_latencies_ms") or {})
-    lat["retrieve_rag"] = _elapsed_ms(t0)
+    ms = _elapsed_ms(t0)
+    lat = _accumulate_latency(state.get("node_latencies_ms"), "retrieve_rag", ms)
+    spans = _append_span(
+        state.get("spans"),
+        span="retrieve_rag",
+        status="ok",
+        duration_ms=ms,
+        detail=f"{len(citations)} citas ({st['vector_backend']})",
+    )
     return {
         "rag_citations": citations,
         "vector_backend": st["vector_backend"],
         "node_latencies_ms": lat,
+        "spans": spans,
     }
 
 
-async def _node_plan_and_tools(state: AgentGraphState, config: RunnableConfig) -> dict[str, Any]:
-    t0 = time.perf_counter()
-    cfg = (config or {}).get("configurable", {})
-    db: Optional[AsyncSession] = cfg.get("db")
-    role = state.get("user_role", "analyst")
-    query_lower = state["query"].lower()
+def _extract_memory_note(query: str) -> tuple[str, str, str]:
+    q_low = _ascii_lower(query)
+    category = "authorized_exception" if "excepcion" in q_low or "autorizad" in q_low else (
+        "operator_preference" if "preferencia" in q_low or "siempre" in q_low else "site_fact"
+    )
+    cleaned = re.sub(r"^(por favor\s+)?(recuerda|guarda en memoria|memoriza|anota)(\s+que)?[:\s]*", "", query.strip(), flags=re.IGNORECASE)
+    content = cleaned[:400] or query.strip()[:400]
+    key_words = re.findall(r"[a-z0-9]+", _ascii_lower(content))[:4]
+    key = "_".join(key_words) or f"memoria_{datetime.now(timezone.utc).strftime('%H%M%S')}"
+    return key[:64], content, category
 
-    tools_called: list[str] = []
-    tool_outputs: dict[str, Any] = {}
 
-    snapshot = await run_operational_snapshot_tool(db, role)
-    tools_called.append("get_operational_snapshot")
-    tool_outputs["operational_snapshot"] = snapshot
-
-    if any(k in query_lower for k in ("arima", "pronostico", "pronóstico", "pico", "tendencia", "futuro", "dias", "días")):
-        tools_called.append("get_incursion_forecast")
-        tool_outputs["arima_forecast"] = run_forecast_tool()
-
+def _deterministic_plan_step(state: AgentGraphState) -> tuple[list[dict[str, Any]], Optional[dict[str, Any]]]:
+    iteration = int(state.get("iteration", 0))
+    already_called = set(state.get("tools_called") or [])
+    tool_outputs = state.get("tool_outputs") or {}
+    q_norm = _ascii_lower(state.get("query", ""))
     telemetry = state.get("telemetry")
-    if telemetry:
-        zone = state.get("zone") or {"name": "Zona Evaluada", "max_allowed_altitude_m": 120.0}
-        tools_called.append("evaluate_goal_agent")
-        tool_outputs["goal_decision"] = run_goal_agent_tool(telemetry, zone)
+    zone = state.get("zone") or {"name": "Zona Evaluada", "max_allowed_altitude_m": 120.0}
+    proactive = bool(state.get("proactive", False))
 
-        ml_payload = {
-            "altitude_m": telemetry.get("altitude_m", 120.0),
-            "speed_ms": telemetry.get("speed_ms", 12.0),
-            "distance_to_zone_m": telemetry.get("distance_to_zone_m", 250.0),
-            "rf_signal_dbm": telemetry.get("rf_signal_dbm", -70.0),
-            "ai_confidence": telemetry.get("ai_confidence") if telemetry.get("ai_confidence") is not None else 0.85,
-            "drone_class": telemetry.get("drone_class", "quadcopter"),
-            "flight_pattern": telemetry.get("flight_pattern", "Directo"),
-        }
-        tools_called.append("predict_telemetry_ml")
-        tool_outputs["predictive_ml"] = run_predictive_ml_tool(ml_payload)
+    # Iteración 0: recolección de evidencia y herramientas analíticas (lectura)
+    if iteration == 0:
+        calls: list[dict[str, Any]] = []
+        if "get_operational_snapshot" not in already_called:
+            calls.append({"id": "det_snap", "name": "get_operational_snapshot", "arguments": {}})
 
-        if state.get("dispatch_event"):
-            soar_payload = {
-                "event_type": "AGENT_ORCHESTRATED_INCIDENT",
-                "incident_id": f"AG-{datetime.now(timezone.utc).strftime('%Y%m%d%H%M%S')}",
-                "drone": telemetry,
-                "zone": zone,
+        if (state.get("long_term_memories") or any(k in q_norm for k in ("memoria", "recuerda", "excepcion", "sitio", "historico"))) and "recall_site_memory" not in already_called:
+            calls.append({"id": "det_mem_read", "name": "recall_site_memory", "arguments": {"query": state.get("query", ""), "limit": 5}})
+
+        if any(k in q_norm for k in ("arima", "pronostico", "pico", "tendencia", "futuro", "dias")):
+            calls.append({"id": "det_arima", "name": "get_incursion_forecast", "arguments": {}})
+
+        if telemetry:
+            calls.append({"id": "det_goal", "name": "evaluate_goal_agent", "arguments": {"drone": telemetry, "zone": zone}})
+            ml_payload = {
+                "altitude_m": float(telemetry["altitude_m"]) if telemetry.get("altitude_m") is not None else 120.0,
+                "speed_ms": float(telemetry["speed_ms"]) if telemetry.get("speed_ms") is not None else 12.0,
+                "distance_to_zone_m": float(telemetry["distance_to_zone_m"]) if telemetry.get("distance_to_zone_m") is not None else 250.0,
+                "rf_signal_dbm": float(telemetry["rf_signal_dbm"]) if telemetry.get("rf_signal_dbm") is not None else -70.0,
+                "ai_confidence": float(telemetry["ai_confidence"]) if telemetry.get("ai_confidence") is not None else 0.85,
+                "drone_class": telemetry.get("drone_class") or "quadcopter",
+                "flight_pattern": telemetry.get("flight_pattern") or "Directo",
             }
-            tools_called.append("dispatch_soar_event")
-            tool_outputs["soar_dispatch"] = await run_dispatch_soar_tool(soar_payload, role)
+            calls.append({"id": "det_ml", "name": "predict_telemetry_ml", "arguments": ml_payload})
 
-    lat = dict(state.get("node_latencies_ms") or {})
-    lat["plan_and_tools"] = _elapsed_ms(t0)
-    return {"tools_called": tools_called, "tool_outputs": tool_outputs, "node_latencies_ms": lat}
+        if calls:
+            return calls, None
+
+    # Iteración 1: inspecciona hallazgos del paso 0 y decide acciones reales / HITL
+    if iteration <= 1:
+        action_calls: list[dict[str, Any]] = []
+
+        if any(k in q_norm for k in ("recuerda", "guarda en memoria", "guardar en memoria", "memoriza", "anota")) and "save_site_memory" not in already_called:
+            key, content, category = _extract_memory_note(state.get("query", ""))
+            action_calls.append(
+                {
+                    "id": "det_mem_save",
+                    "name": "save_site_memory",
+                    "arguments": {"key": key, "content": content, "category": category},
+                }
+            )
+
+        wants_report = any(k in q_norm for k in ("reporte", "informe forense", "pdf", "excel", "sha-256", "sha256"))
+        if wants_report and "generate_forensic_report" not in already_called:
+            fmt = "excel" if "excel" in q_norm or "xlsx" in q_norm else "pdf"
+            rtype = "alerts" if "alerta" in q_norm else ("detections" if "deteccion" in q_norm else "summary")
+            action_calls.append(
+                {
+                    "id": "det_report",
+                    "name": "generate_forensic_report",
+                    "arguments": {"format": fmt, "report_type": rtype},
+                }
+            )
+
+        wants_geofence = (
+            "geocerca temporal" in q_norm
+            or "perimetro temporal" in q_norm
+            or "zona temporal" in q_norm
+            or "nueva geocerca" in q_norm
+            or bool(re.search(r"\b(crea|crear|genera|generar|establece|dibuja|arma)\b.*\b(geocerca|perimetro|zona)\b", q_norm))
+        )
+        ml_res = tool_outputs.get("predictive_ml") or {}
+        is_critical_telemetry = bool(ml_res.get("threat_level") in {"HIGH", "CRITICAL"})
+        if (wants_geofence or (proactive and is_critical_telemetry)) and "create_temp_geofence" not in already_called:
+            raw_lat = (telemetry or {}).get("latitude")
+            raw_lng = (telemetry or {}).get("longitude")
+            lat = float(raw_lat) if raw_lat is not None else 7.1254
+            lng = float(raw_lng) if raw_lng is not None else -73.1198
+            action_calls.append(
+                {
+                    "id": "det_geo",
+                    "name": "create_temp_geofence",
+                    "arguments": {
+                        "name": f"Exclusión {(telemetry or {}).get('drone_id', 'Incidente')}".strip(),
+                        "latitude": lat,
+                        "longitude": lng,
+                        "radius_m": 400.0 if proactive or is_critical_telemetry else 300.0,
+                        "max_altitude_m": 180.0,
+                        "duration_minutes": 60,
+                        "threat_level": "critical" if proactive or ml_res.get("threat_level") == "CRITICAL" else "high",
+                    },
+                }
+            )
+
+        if "triage_alert" not in already_called:
+            if any(k in q_norm for k in ("falso positivo", "descarta alerta", "ave")):
+                action_calls.append(
+                    {
+                        "id": "det_triage_bird",
+                        "name": "triage_alert",
+                        "arguments": {
+                            "mode": "mark_false_positive_bird",
+                            "justification": "Análisis agéntico identifica patrón compatible con falso positivo aviar.",
+                        },
+                    }
+                )
+            elif "escala" in q_norm and "alerta" in q_norm:
+                action_calls.append(
+                    {
+                        "id": "det_triage_esc",
+                        "name": "triage_alert",
+                        "arguments": {
+                            "mode": "escalate",
+                            "severity": "critical",
+                            "justification": "Escalamiento solicitado según severidad cinemática detectada.",
+                        },
+                    }
+                )
+            elif any(k in q_norm for k in ("reconoce", "ack", "asigna")):
+                action_calls.append(
+                    {
+                        "id": "det_triage_ack",
+                        "name": "triage_alert",
+                        "arguments": {
+                            "mode": "acknowledge",
+                            "justification": "Alerta reconocida y asignada por el operador vía agente.",
+                        },
+                    }
+                )
+
+        wants_soar = bool(state.get("dispatch_event")) or any(k in q_norm for k in ("soar", "rabbitmq", "n8n", "despacha"))
+        if wants_soar and "dispatch_soar_event" not in already_called:
+            action_calls.append(
+                {
+                    "id": "det_soar",
+                    "name": "dispatch_soar_event",
+                    "arguments": {
+                        "incident_id": f"AG-{datetime.now(timezone.utc).strftime('%Y%m%d%H%M%S')}",
+                        "event_type": "AGENT_PROACTIVE_CRITICAL" if proactive else "AGENT_ORCHESTRATED_INCIDENT",
+                        "drone": telemetry or {},
+                        "zone": zone,
+                    },
+                }
+            )
+
+        if action_calls:
+            return action_calls, None
+
+    # Consolidación final estructurada
+    return [], _build_deterministic_summary(state)
 
 
-def _deterministic_reason(state: AgentGraphState) -> dict[str, Any]:
+def _build_deterministic_summary(state: AgentGraphState) -> dict[str, Any]:
     citations = state.get("rag_citations") or []
     tools = state.get("tool_outputs") or {}
     goal = tools.get("goal_decision")
     ml = tools.get("predictive_ml")
     fc = tools.get("arima_forecast")
     snap = tools.get("operational_snapshot") or {}
+    ltm = state.get("long_term_memories") or []
+    proposed = list(state.get("proposed_actions") or [])
+    artifacts = list(state.get("artifacts") or [])
+    mem_saved = list(state.get("memory_saved") or [])
 
     parts: list[str] = []
     action = "MONITOREAR"
@@ -245,7 +473,7 @@ def _deterministic_reason(state: AgentGraphState) -> dict[str, Any]:
             f"Prob. alto riesgo={ml['geofence_breach_probability']*100:.1f}%, perfil='{ml['flight_profile']}')."
         )
         if ml["threat_level"] == "CRITICAL" and priority in {"NORMAL", "MEDIUM"}:
-            priority = "HIGH"
+            priority = "CRITICAL" if state.get("proactive") else "HIGH"
 
     if fc and fc.get("peak_forecast_14d"):
         pk = fc["peak_forecast_14d"]
@@ -255,13 +483,37 @@ def _deterministic_reason(state: AgentGraphState) -> dict[str, Any]:
 
     if snap.get("available"):
         parts.append(
-            f"Estado operativo actual: {snap.get('active_zones_count', 'N/D')} zonas activas, "
+            f"Estado operativo: {snap.get('active_zones_count', 'N/D')} zonas activas, "
             f"{snap.get('active_sensors_count', 'N/D')} sensores activos y {snap.get('open_alerts_count', 'N/D')} alertas abiertas."
         )
 
+    if ltm:
+        parts.append(f"Memoria de largo plazo aplicada ({ltm[0]['key']}): {ltm[0]['content'][:140]}")
+
+    if mem_saved:
+        parts.append(f"Memoria actualizada: {', '.join(mem_saved)}.")
+        if action == "MONITOREAR":
+            action = "MEMORIA_OPERATIVA_ACTUALIZADA"
+
+    if artifacts:
+        art = artifacts[0]
+        parts.append(
+            f"Reporte forense {str(art.get('format', 'pdf')).upper()} generado: {art.get('file_url')} (SHA-256: {str(art.get('sha256', ''))[:16]}...)."
+        )
+        if action == "MONITOREAR":
+            action = "REPORTE_FORENSE_LISTO"
+
+    if proposed:
+        prop_names = [str(p.get("action_type")) for p in proposed]
+        parts.append(f"Propuesta(s) Human-in-the-Loop listas para aprobación: {', '.join(prop_names)}.")
+        if action == "MONITOREAR":
+            action = "APROBACION_HUMANA_REQUERIDA"
+        if priority == "NORMAL":
+            priority = "HIGH"
+
     if citations:
         top_c = citations[0]
-        parts.append(f"Protocolo recuperado ({top_c['source']} · {top_c['section']}): {top_c['snippet'][:180]}")
+        parts.append(f"Protocolo ({top_c['source']} · {top_c['section']}): {top_c['snippet'][:180]}")
 
     summary = " ".join(parts).strip() or "Consulta procesada con respaldo documental C-UAS."
     cite_ids = [c["doc_id"] for c in citations[:3] if c.get("doc_id")]
@@ -269,94 +521,322 @@ def _deterministic_reason(state: AgentGraphState) -> dict[str, Any]:
         "summary": summary[:2400],
         "recommended_action": action,
         "priority": priority,
-        "confidence_note": "Evaluación determinista fundamentada en herramientas verificables y corpus RAG (sujeta a revisión humana).",
+        "confidence_note": "Evaluación multi-paso fundamentada en herramientas verificables, memoria operativa y RAG (sujeta a revisión humana).",
         "citations": cite_ids,
         "tools_used": list(state.get("tools_called") or []),
+        "proposed_actions": proposed[:6],
+        "artifacts": artifacts[:6],
+        "memory_saved": mem_saved[:6],
         "human_review_required": True,
     }
 
 
-async def _call_deepseek_if_configured(state: AgentGraphState) -> tuple[dict[str, Any] | None, str, int]:
-    provider_cfg = settings.LLM_PROVIDER.strip().lower()
-    if provider_cfg not in {"deepseek", "openai"} or not settings.DEEPSEEK_API_KEY:
-        return None, "deterministic", 0
+def _parse_json_or_wrap(raw_text: str, state: AgentGraphState) -> dict[str, Any]:
+    cleaned = (raw_text or "").strip()
+    fence = re.search(r"```(?:json)?\s*(\{.*?\})\s*```", cleaned, flags=re.DOTALL)
+    candidate_str = fence.group(1) if fence else cleaned
+    try:
+        parsed = json.loads(candidate_str)
+        if isinstance(parsed, dict):
+            parsed.setdefault("tools_used", list(state.get("tools_called") or []))
+            parsed.setdefault("proposed_actions", list(state.get("proposed_actions") or []))
+            parsed.setdefault("artifacts", list(state.get("artifacts") or []))
+            parsed.setdefault("memory_saved", list(state.get("memory_saved") or []))
+            return parsed
+    except Exception:
+        pass
 
+    citations = [c["doc_id"] for c in (state.get("rag_citations") or [])[:3] if c.get("doc_id")]
+    return {
+        "summary": cleaned[:2400] or "Evaluación completada por DeepSeek con respaldo de herramientas.",
+        "recommended_action": "APROBACION_HUMANA_REQUERIDA" if state.get("proposed_actions") else "VERIFICAR_DETECCION",
+        "priority": "HIGH" if state.get("proposed_actions") else "MEDIUM",
+        "confidence_note": "Respuesta consolidada desde DeepSeek API (sujeta a verificación humana).",
+        "citations": citations,
+        "tools_used": list(state.get("tools_called") or []),
+        "proposed_actions": list(state.get("proposed_actions") or [])[:6],
+        "artifacts": list(state.get("artifacts") or [])[:6],
+        "memory_saved": list(state.get("memory_saved") or [])[:6],
+        "human_review_required": True,
+    }
+
+
+def _build_initial_llm_messages(state: AgentGraphState) -> list[dict[str, Any]]:
     system_prompt = (
-        "Eres el asistente táctico defensivo de AeroGuard C-UAS. Responde estrictamente en JSON con las claves: "
-        "summary, recommended_action, priority (NORMAL|MEDIUM|HIGH|CRITICAL|INDETERMINATE), confidence_note, citations. "
-        "Usa únicamente datos observados en tools y citas RAG. Prohibido recomendar jamming, inhibición RF o derribo."
+        "Eres el Agente Táctico Defensivo de AeroGuard C-UAS. "
+        "Puedes invocar herramientas reales para consultar BD, ML, ARIMA, memoria de largo plazo, RAG y ejecutar acciones "
+        "(triaje, geocerca temporal HITL, reporte forense PDF/Excel o despacho SOAR HITL). "
+        "Usa únicamente hechos observados en herramientas y citas RAG. Prohibido recomendar jamming, inhibición RF o derribo. "
+        "Cuando termines de llamar herramientas, responde en JSON con las claves: "
+        "summary, recommended_action, priority (NORMAL|MEDIUM|HIGH|CRITICAL|INDETERMINATE), confidence_note, citations."
     )
     user_context = {
         "query": state["query"],
-        "history": state.get("memory_history") or [],
+        "proactive": bool(state.get("proactive", False)),
+        "context_summary": state.get("context_summary"),
+        "recent_history": state.get("memory_history") or [],
+        "long_term_memories": state.get("long_term_memories") or [],
         "rag_citations": state.get("rag_citations") or [],
-        "tool_outputs": state.get("tool_outputs") or {},
+        "telemetry": state.get("telemetry"),
+        "zone": state.get("zone"),
+        "user_role": state.get("user_role"),
     }
-    url = f"{settings.DEEPSEEK_BASE_URL.rstrip('/')}/chat/completions"
-    headers = {
-        "Authorization": f"Bearer {settings.DEEPSEEK_API_KEY}",
-        "Content-Type": "application/json",
-    }
-    body = {
-        "model": settings.DEEPSEEK_MODEL,
-        "temperature": 0.1,
-        "response_format": {"type": "json_object"},
-        "messages": [
-            {"role": "system", "content": system_prompt},
-            {"role": "user", "content": json.dumps(user_context, ensure_ascii=False)},
-        ],
-    }
-    try:
-        async with httpx.AsyncClient(timeout=settings.LLM_TIMEOUT_SECONDS) as client:
-            resp = await client.post(url, json=body, headers=headers)
+    return [
+        {"role": "system", "content": system_prompt},
+        {"role": "user", "content": json.dumps(user_context, ensure_ascii=False)},
+    ]
+
+
+async def _node_agent_decide(state: AgentGraphState, config: RunnableConfig) -> dict[str, Any]:
+    t0 = time.perf_counter()
+    iteration = int(state.get("iteration", 0))
+    llm_messages = list(state.get("llm_messages") or _build_initial_llm_messages(state))
+    feedback = (state.get("guardrail_feedback") or "").strip()
+    if feedback:
+        llm_messages.append(
+            {
+                "role": "user",
+                "content": (
+                    f"El guardrail de salida rechazó el borrador anterior ({feedback}). "
+                    "Corrige el JSON final incluyendo citas RAG verificadas o respaldo de herramientas."
+                ),
+            }
+        )
+
+    provider_cfg = settings.LLM_PROVIDER.strip().lower()
+    use_deepseek = provider_cfg in {"deepseek", "openai"} and bool(settings.DEEPSEEK_API_KEY)
+
+    pending_calls: list[dict[str, Any]] = []
+    candidate: Optional[dict[str, Any]] = None
+    provider_used = state.get("provider") or "deterministic"
+    tokens = int(state.get("estimated_tokens", 0))
+
+    if use_deepseek:
+        url = f"{settings.DEEPSEEK_BASE_URL.rstrip('/')}/chat/completions"
+        headers = {
+            "Authorization": f"Bearer {settings.DEEPSEEK_API_KEY}",
+            "Content-Type": "application/json",
+        }
+        # Ajuste obligatorio: NO enviar response_format junto con tools para evitar conflicto con message.tool_calls
+        body: dict[str, Any] = {
+            "model": settings.DEEPSEEK_MODEL,
+            "temperature": 0.1,
+            "messages": llm_messages,
+        }
+        if iteration < MAX_TOOL_ITERATIONS:
+            body["tools"] = OPENAI_TOOL_DEFINITIONS
+            body["tool_choice"] = "auto"
+
+        try:
+            async with httpx.AsyncClient(timeout=settings.LLM_TIMEOUT_SECONDS) as client:
+                resp = await client.post(url, json=body, headers=headers)
             if resp.status_code == 200:
                 payload = resp.json()
-                raw_txt = payload["choices"][0]["message"]["content"]
-                parsed = json.loads(raw_txt)
+                msg = payload["choices"][0]["message"]
                 usage = payload.get("usage") or {}
-                tokens = int(usage.get("total_tokens") or max(1, len(raw_txt) // 4))
-                return parsed, "deepseek", tokens
-    except Exception as exc:
-        logger.warning("DeepSeek API no disponible; activando fallback determinista", error=str(exc))
-
-    return None, "deterministic_fallback", 0
-
-
-async def _node_reason_llm(state: AgentGraphState, config: RunnableConfig) -> dict[str, Any]:
-    t0 = time.perf_counter()
-    llm_parsed, provider_used, tokens = await _call_deepseek_if_configured(state)
-    if llm_parsed is None:
-        candidate = _deterministic_reason(state)
-        tokens = tokens or max(40, (len(state["query"]) + len(candidate["summary"])) // 4)
+                tokens += int(usage.get("total_tokens") or 80)
+                tool_calls = msg.get("tool_calls") or []
+                if tool_calls and iteration < MAX_TOOL_ITERATIONS:
+                    llm_messages.append(
+                        {
+                            "role": "assistant",
+                            "content": msg.get("content") or "",
+                            "tool_calls": tool_calls,
+                        }
+                    )
+                    for idx, tc in enumerate(tool_calls):
+                        fn = tc.get("function") or {}
+                        raw_args = fn.get("arguments") or "{}"
+                        try:
+                            parsed_args = json.loads(raw_args) if isinstance(raw_args, str) else dict(raw_args)
+                        except Exception:
+                            parsed_args = {}
+                        pending_calls.append(
+                            {
+                                "id": str(tc.get("id") or f"call_{iteration}_{idx}"),
+                                "name": str(fn.get("name") or ""),
+                                "arguments": parsed_args,
+                            }
+                        )
+                    provider_used = "deepseek"
+                else:
+                    raw_txt = str(msg.get("content") or "")
+                    candidate = _parse_json_or_wrap(raw_txt, state)
+                    provider_used = "deepseek"
+            else:
+                logger.warning("DeepSeek respondió código inesperado; usando planificador local", status_code=resp.status_code)
+                provider_used = "deterministic_fallback"
+                pending_calls, candidate = _deterministic_plan_step(state)
+        except Exception as exc:
+            logger.warning("DeepSeek API no disponible; activando planificador determinista multi-paso", error=str(exc))
+            provider_used = "deterministic_fallback"
+            pending_calls, candidate = _deterministic_plan_step(state)
     else:
-        candidate = llm_parsed
-        candidate.setdefault("tools_used", list(state.get("tools_called") or []))
+        provider_used = "deterministic"
+        pending_calls, candidate = _deterministic_plan_step(state)
 
-    lat = dict(state.get("node_latencies_ms") or {})
-    lat["reason_llm"] = _elapsed_ms(t0)
+    if candidate is not None:
+        tokens = tokens or max(50, (len(state.get("query", "")) + len(str(candidate.get("summary", "")))) // 4)
+
+    ms = _elapsed_ms(t0)
+    lat = _accumulate_latency(state.get("node_latencies_ms"), "agent_decide", ms)
+    detail = (
+        f"iter={iteration} -> tools:{[c['name'] for c in pending_calls]}"
+        if pending_calls
+        else f"iter={iteration} -> consolidar respuesta ({provider_used})"
+    )
+    spans = _append_span(
+        state.get("spans"),
+        span=f"agent_decide_{iteration}",
+        status="ok",
+        duration_ms=ms,
+        detail=detail,
+    )
     return {
-        "candidate_output": candidate,
+        "llm_messages": llm_messages,
+        "pending_tool_calls": pending_calls,
+        "candidate_output": candidate or state.get("candidate_output") or {},
+        "guardrail_feedback": "",
         "provider": provider_used,
         "estimated_tokens": tokens,
         "node_latencies_ms": lat,
+        "spans": spans,
+    }
+
+
+async def _node_execute_tools(state: AgentGraphState, config: RunnableConfig) -> dict[str, Any]:
+    t0 = time.perf_counter()
+    cfg = (config or {}).get("configurable", {})
+    db: Optional[AsyncSession] = cfg.get("db")
+
+    pending = list(state.get("pending_tool_calls") or [])
+    tools_called = list(state.get("tools_called") or [])
+    tool_outputs = dict(state.get("tool_outputs") or {})
+    proposed_actions = list(state.get("proposed_actions") or [])
+    artifacts = list(state.get("artifacts") or [])
+    memory_saved = list(state.get("memory_saved") or [])
+    llm_messages = list(state.get("llm_messages") or [])
+    spans = list(state.get("spans") or [])
+
+    output_key_map = {
+        "get_operational_snapshot": "operational_snapshot",
+        "get_incursion_forecast": "arima_forecast",
+        "evaluate_goal_agent": "goal_decision",
+        "predict_telemetry_ml": "predictive_ml",
+        "dispatch_soar_event": "soar_dispatch",
+    }
+
+    for call in pending:
+        name = str(call.get("name") or "")
+        args = call.get("arguments") or {}
+        call_id = str(call.get("id") or name)
+        t_tool = time.perf_counter()
+
+        res = await execute_tool_call(
+            name,
+            args,
+            db=db,
+            user_id=state["user_id"],
+            username=state["username"],
+            user_role=state.get("user_role", "analyst"),
+            session_id=state.get("session_id"),
+            trace_id=state.get("trace_id"),
+        )
+        tool_ms = _elapsed_ms(t_tool)
+
+        if name not in tools_called:
+            tools_called.append(name)
+        tool_outputs[output_key_map.get(name, name)] = res
+
+        if res.get("proposed") and isinstance(res.get("action"), dict):
+            proposed_actions.append(res["action"])
+        if name == "generate_forensic_report" and res.get("executed"):
+            artifacts.append(
+                {
+                    "type": "report",
+                    "report_id": res.get("report_id"),
+                    "format": res.get("format"),
+                    "title": res.get("title"),
+                    "file_url": res.get("file_url"),
+                    "sha256": res.get("sha256"),
+                }
+            )
+        if name == "save_site_memory" and res.get("saved") and isinstance(res.get("memory"), dict):
+            memory_saved.append(str(res["memory"].get("key")))
+
+        spans = _append_span(
+            spans,
+            span=f"tool:{name}",
+            status="ok" if res.get("ok") else "denied",
+            duration_ms=tool_ms,
+            detail="HITL pendiente" if res.get("proposed") else ("ok" if res.get("ok") else str(res.get("error", ""))[:80]),
+        )
+
+        llm_messages.append(
+            {
+                "role": "tool",
+                "tool_call_id": call_id,
+                "name": name,
+                "content": json.dumps(res, ensure_ascii=False, default=str)[:3000],
+            }
+        )
+
+    ms = _elapsed_ms(t0)
+    lat = _accumulate_latency(state.get("node_latencies_ms"), "execute_tools", ms)
+    return {
+        "tools_called": tools_called,
+        "tool_outputs": tool_outputs,
+        "proposed_actions": proposed_actions,
+        "artifacts": artifacts,
+        "memory_saved": memory_saved,
+        "llm_messages": llm_messages,
+        "pending_tool_calls": [],
+        "iteration": int(state.get("iteration", 0)) + 1,
+        "node_latencies_ms": lat,
+        "spans": spans,
     }
 
 
 async def _node_guardrail_out(state: AgentGraphState, config: RunnableConfig) -> dict[str, Any]:
     t0 = time.perf_counter()
+    candidate = dict(state.get("candidate_output") or {})
+    # Preservar artefactos/propuestas reales acumuladas por herramientas
+    if state.get("proposed_actions") and not candidate.get("proposed_actions"):
+        candidate["proposed_actions"] = list(state.get("proposed_actions") or [])
+    if state.get("artifacts") and not candidate.get("artifacts"):
+        candidate["artifacts"] = list(state.get("artifacts") or [])
+    if state.get("memory_saved") and not candidate.get("memory_saved"):
+        candidate["memory_saved"] = list(state.get("memory_saved") or [])
+
     res = evaluate_output_guardrail(
-        candidate=state.get("candidate_output") or {},
+        candidate=candidate,
         rag_citations=state.get("rag_citations") or [],
         tools_used=state.get("tools_called") or [],
+        require_grounding=False,
     )
-    lat = dict(state.get("node_latencies_ms") or {})
-    lat["guardrail_out"] = _elapsed_ms(t0)
+    ms = _elapsed_ms(t0)
+    lat = _accumulate_latency(state.get("node_latencies_ms"), "guardrail_out", ms)
+    retries = int(state.get("guardrail_retries", 0))
+    will_retry = (not res.passed) and res.retryable and (retries < MAX_GUARDRAIL_RETRIES)
+
+    spans = _append_span(
+        state.get("spans"),
+        span="guardrail_out",
+        status="retry" if will_retry else ("ok" if res.passed else "blocked"),
+        duration_ms=ms,
+        detail=res.reason,
+    )
+
     return {
         "final_output": res.output.model_dump(),
         "guardrail_out_passed": res.passed,
+        "guardrail_out_retryable": res.retryable,
         "guardrail_out_reason": res.reason,
-        "status": "completed" if res.passed else "blocked_output",
+        "guardrail_retries": retries + (1 if will_retry else 0),
+        "guardrail_feedback": res.reason if will_retry else "",
+        "status": "completed" if res.passed else ("retry" if will_retry else "blocked_output"),
         "node_latencies_ms": lat,
+        "spans": spans,
     }
 
 
@@ -367,8 +847,15 @@ async def _node_persist_and_trace(state: AgentGraphState, config: RunnableConfig
     session_id = state.get("session_id")
     final_out = state.get("final_output") or {}
 
-    lat = dict(state.get("node_latencies_ms") or {})
-    lat["persist_and_trace"] = _elapsed_ms(t0)
+    ms = _elapsed_ms(t0)
+    lat = _accumulate_latency(state.get("node_latencies_ms"), "persist_and_trace", ms)
+    spans = _append_span(
+        state.get("spans"),
+        span="persist_and_trace",
+        status="ok",
+        duration_ms=ms,
+        detail=f"iter={state.get('iteration', 0)}, retries={state.get('guardrail_retries', 0)}",
+    )
     total_ms = round(sum(lat.values()), 2)
 
     trace_id: Optional[str] = None
@@ -390,7 +877,7 @@ async def _node_persist_and_trace(state: AgentGraphState, config: RunnableConfig
                 session_id=session_id,
                 sender="operator",
                 content=state["query"],
-                metadata_json={"role": state["user_role"]},
+                metadata_json={"role": state["user_role"], "proactive": bool(state.get("proactive", False))},
             )
         )
         db.add(
@@ -401,6 +888,8 @@ async def _node_persist_and_trace(state: AgentGraphState, config: RunnableConfig
                 metadata_json=final_out,
             )
         )
+        await compact_session_if_needed(db, session_id=session_id)
+
         blocked_reason = None
         if not state.get("guardrail_in_passed"):
             blocked_reason = state.get("guardrail_in_reason")
@@ -420,11 +909,25 @@ async def _node_persist_and_trace(state: AgentGraphState, config: RunnableConfig
             rag_hits=len(state.get("rag_citations") or []),
             tools_called=state.get("tools_called") or [],
             node_latencies_ms=lat,
+            spans_json=spans,
+            retries=int(state.get("guardrail_retries", 0)),
             total_latency_ms=total_ms,
             estimated_tokens=int(state.get("estimated_tokens", 0)),
             status=str(state.get("status", "completed")),
         )
         trace_id = trace.id
+
+        for prop in state.get("proposed_actions") or []:
+            act_id = prop.get("id")
+            if act_id:
+                act_row = await db.get(AgentAction, str(act_id))
+                if act_row is not None:
+                    act_row.session_id = session_id
+                    act_row.trace_id = trace_id
+                    prop["session_id"] = session_id
+                    prop["trace_id"] = trace_id
+
+        await db.flush()
 
     record_agent_metrics(
         provider=state.get("provider", "deterministic"),
@@ -441,6 +944,7 @@ async def _node_persist_and_trace(state: AgentGraphState, config: RunnableConfig
         "session_id": session_id,
         "trace_id": trace_id,
         "node_latencies_ms": lat,
+        "spans": spans,
         "total_latency_ms": total_ms,
     }
 
@@ -448,13 +952,14 @@ async def _node_persist_and_trace(state: AgentGraphState, config: RunnableConfig
 def _build_compiled_graph():
     if not HAS_LANGGRAPH or StateGraph is None:
         return None
+
     builder = StateGraph(AgentGraphState)
     builder.add_node("perceive", _node_perceive)
     builder.add_node("guardrail_in", _node_guardrail_in)
     builder.add_node("finalize_blocked", _node_finalize_blocked)
     builder.add_node("retrieve_rag", _node_retrieve_rag)
-    builder.add_node("plan_and_tools", _node_plan_and_tools)
-    builder.add_node("reason_llm", _node_reason_llm)
+    builder.add_node("agent_decide", _node_agent_decide)
+    builder.add_node("execute_tools", _node_execute_tools)
     builder.add_node("guardrail_out", _node_guardrail_out)
     builder.add_node("persist_and_trace", _node_persist_and_trace)
 
@@ -466,10 +971,18 @@ def _build_compiled_graph():
         {"blocked": "finalize_blocked", "allowed": "retrieve_rag"},
     )
     builder.add_edge("finalize_blocked", "persist_and_trace")
-    builder.add_edge("retrieve_rag", "plan_and_tools")
-    builder.add_edge("plan_and_tools", "reason_llm")
-    builder.add_edge("reason_llm", "guardrail_out")
-    builder.add_edge("guardrail_out", "persist_and_trace")
+    builder.add_edge("retrieve_rag", "agent_decide")
+    builder.add_conditional_edges(
+        "agent_decide",
+        _route_after_agent_decide,
+        {"execute_tools": "execute_tools", "guardrail_out": "guardrail_out"},
+    )
+    builder.add_edge("execute_tools", "agent_decide")
+    builder.add_conditional_edges(
+        "guardrail_out",
+        _route_after_guardrail_out,
+        {"retry_decide": "agent_decide", "persist": "persist_and_trace"},
+    )
     builder.add_edge("persist_and_trace", END)
     return builder.compile()
 
@@ -479,6 +992,28 @@ class AgentGraphService:
 
     def __init__(self):
         self._graph = _build_compiled_graph()
+
+    async def _run_fallback_cycle(self, s: dict[str, Any], cfg: RunnableConfig) -> dict[str, Any]:
+        s.update(await _node_perceive(s, cfg))
+        s.update(await _node_guardrail_in(s, cfg))
+        if _route_after_guardrail_in(s) == "blocked":
+            s.update(await _node_finalize_blocked(s, cfg))
+            s.update(await _node_persist_and_trace(s, cfg))
+            return s
+
+        s.update(await _node_retrieve_rag(s, cfg))
+        while True:
+            while True:
+                s.update(await _node_agent_decide(s, cfg))
+                if _route_after_agent_decide(s) == "execute_tools":
+                    s.update(await _node_execute_tools(s, cfg))
+                else:
+                    break
+            s.update(await _node_guardrail_out(s, cfg))
+            if _route_after_guardrail_out(s) != "retry_decide":
+                break
+        s.update(await _node_persist_and_trace(s, cfg))
+        return s
 
     async def run_query(
         self,
@@ -491,6 +1026,7 @@ class AgentGraphService:
         telemetry: Optional[Mapping[str, Any]] = None,
         zone: Optional[Mapping[str, Any]] = None,
         dispatch_event: bool = False,
+        proactive: bool = False,
         db: Optional[AsyncSession] = None,
     ) -> dict[str, Any]:
         initial_state: AgentGraphState = {
@@ -502,27 +1038,25 @@ class AgentGraphService:
             "telemetry": dict(telemetry) if telemetry else None,
             "zone": dict(zone) if zone else None,
             "dispatch_event": bool(dispatch_event),
+            "proactive": bool(proactive),
+            "iteration": 0,
+            "guardrail_retries": 0,
+            "guardrail_feedback": "",
+            "tools_called": [],
+            "tool_outputs": {},
+            "proposed_actions": [],
+            "artifacts": [],
+            "memory_saved": [],
             "node_latencies_ms": {},
+            "spans": [],
         }
-        cfg: RunnableConfig = {"configurable": {"db": db}}
+        cfg: RunnableConfig = {"configurable": {"db": db}, "recursion_limit": 24}
 
         if self._graph is not None:
             final_state: AgentGraphState = await self._graph.ainvoke(initial_state, config=cfg)
             engine_name = "langgraph"
         else:
-            # Fallback secuencial idéntico solo si langgraph no está instalado en el contenedor
-            s = dict(initial_state)
-            s.update(await _node_perceive(s, cfg))
-            s.update(await _node_guardrail_in(s, cfg))
-            if _route_after_guardrail_in(s) == "blocked":
-                s.update(await _node_finalize_blocked(s, cfg))
-            else:
-                s.update(await _node_retrieve_rag(s, cfg))
-                s.update(await _node_plan_and_tools(s, cfg))
-                s.update(await _node_reason_llm(s, cfg))
-                s.update(await _node_guardrail_out(s, cfg))
-            s.update(await _node_persist_and_trace(s, cfg))
-            final_state = s  # type: ignore[assignment]
+            final_state = await self._run_fallback_cycle(dict(initial_state), cfg)  # type: ignore[assignment]
             engine_name = "sequential_fallback"
 
         return {
@@ -532,6 +1066,9 @@ class AgentGraphService:
             "engine": engine_name,
             "provider": final_state.get("provider"),
             "vector_backend": final_state.get("vector_backend") or agent_rag_service.status()["vector_backend"],
+            "proactive": bool(final_state.get("proactive", False)),
+            "iterations": int(final_state.get("iteration", 0)),
+            "retries": int(final_state.get("guardrail_retries", 0)),
             "output": final_state.get("final_output"),
             "guardrails": {
                 "input_passed": final_state.get("guardrail_in_passed"),
@@ -543,8 +1080,16 @@ class AgentGraphService:
             "rag_citations": final_state.get("rag_citations") or [],
             "tools_called": final_state.get("tools_called") or [],
             "tool_outputs": final_state.get("tool_outputs") or {},
+            "proposed_actions": final_state.get("proposed_actions") or [],
+            "artifacts": final_state.get("artifacts") or [],
+            "memory_saved": final_state.get("memory_saved") or [],
+            "memory_context": {
+                "context_summary": final_state.get("context_summary"),
+                "long_term_memories_used": final_state.get("long_term_memories") or [],
+            },
             "telemetry_trace": {
                 "node_latencies_ms": final_state.get("node_latencies_ms") or {},
+                "spans": final_state.get("spans") or [],
                 "total_latency_ms": final_state.get("total_latency_ms") or 0.0,
                 "estimated_tokens": final_state.get("estimated_tokens") or 0,
             },
@@ -552,3 +1097,67 @@ class AgentGraphService:
 
 
 agent_graph_service = AgentGraphService()
+
+
+async def run_proactive_critical_response(incident_context: Mapping[str, Any]) -> Optional[dict[str, Any]]:
+    """Dispara respuesta agéntica autónoma ante un evento CRITICAL sin bloquear la petición HTTP."""
+    if not (settings.AGENT_ENABLED and settings.AGENT_PROACTIVE_ENABLED):
+        return None
+
+    try:
+        drone_id = str(incident_context.get("drone_id") or "UAV-CRITICAL")
+        source_kind = str(incident_context.get("source") or "evento_critico")
+        telemetry = incident_context.get("telemetry") or {
+            "drone_id": drone_id,
+            "latitude": float(incident_context["latitude"]) if incident_context.get("latitude") is not None else 7.1254,
+            "longitude": float(incident_context["longitude"]) if incident_context.get("longitude") is not None else -73.1198,
+            "altitude_m": float(incident_context["altitude_m"]) if incident_context.get("altitude_m") is not None else 175.0,
+            "speed_ms": float(incident_context["speed_ms"]) if incident_context.get("speed_ms") is not None else 26.0,
+            "distance_to_zone_m": float(incident_context["distance_to_zone_m"]) if incident_context.get("distance_to_zone_m") is not None else 95.0,
+            "rf_signal_dbm": -45.0,
+            "ai_confidence": float(incident_context["ai_confidence"]) if incident_context.get("ai_confidence") is not None else 0.91,
+            "drone_class": "diy_custom",
+            "flight_pattern": "Directo",
+        }
+        zone = incident_context.get("zone") or {"name": "Zona Crítica Vigilada", "max_allowed_altitude_m": 120.0}
+        query = (
+            f"Respuesta proactiva ante {source_kind} CRITICAL ({drone_id}): "
+            "evalúa riesgo, consulta protocolo C-UAS y deja pre-armada una geocerca temporal para aprobación del operador."
+        )
+
+        async with database.AsyncSessionLocal() as db:
+            result = await agent_graph_service.run_query(
+                query=query,
+                user_id="system-proactive-agent",
+                username="agente-proactivo",
+                user_role="admin",
+                telemetry=telemetry,
+                zone=zone,
+                dispatch_event=bool(incident_context.get("dispatch_soar", False)),
+                proactive=True,
+                db=db,
+            )
+            await db.commit()
+
+        try:
+            from app.api.v1.endpoints.websocket import broadcast_agent_event
+
+            await broadcast_agent_event(
+                "agent_proactive_alert",
+                {
+                    "source": source_kind,
+                    "drone_id": drone_id,
+                    "trace_id": result.get("trace_id"),
+                    "session_id": result.get("session_id"),
+                    "output": result.get("output"),
+                    "proposed_actions": result.get("proposed_actions") or [],
+                    "spans": (result.get("telemetry_trace") or {}).get("spans") or [],
+                },
+            )
+        except Exception as ws_exc:
+            logger.debug("Broadcast proactivo omitido", error=str(ws_exc))
+
+        return result
+    except Exception as exc:
+        logger.warning("Error no bloqueante en modo proactivo del agente", error=str(exc))
+        return None

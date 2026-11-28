@@ -5,12 +5,13 @@ Gestión, consulta y actualización de detecciones de drones.
 
 from typing import List, Optional
 from datetime import datetime
-from fastapi import APIRouter, Depends, HTTPException, Query, status
+from fastapi import APIRouter, BackgroundTasks, Depends, HTTPException, Query, status
 from pydantic import BaseModel, Field, ConfigDict
 from app.core.validation import UUIDText, valid_uuid
 from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy import select, desc
 
+from app.core.config import settings
 from app.core.database import get_db
 from app.core.security import get_current_user, require_permission
 from app.models.models import Detection, DetectionStatus, ThreatLevel, TrajectoryPoint, Alert, AlertStatus, AlertType, AlertSeverity
@@ -129,6 +130,7 @@ async def get_detection(
 @router.post("", status_code=status.HTTP_201_CREATED, summary="Registrar nueva detección (RF-005)")
 async def create_detection(
     body: DetectionCreateSchema,
+    background_tasks: BackgroundTasks,
     db: AsyncSession = Depends(get_db),
     current_user = Depends(require_permission("detections:write")),
 ):
@@ -186,6 +188,24 @@ async def create_detection(
         db.add(alert)
     await db.commit()
     await db.refresh(detection)
+
+    if body.threat_level == ThreatLevel.CRITICAL and settings.AGENT_ENABLED and settings.AGENT_PROACTIVE_ENABLED:
+        from app.services.agent_graph_service import run_proactive_critical_response
+
+        background_tasks.add_task(
+            run_proactive_critical_response,
+            {
+                "source": "detection",
+                "detection_id": detection.id,
+                "drone_id": f"DET-{detection.id[:8]}",
+                "latitude": float(detection.latitude),
+                "longitude": float(detection.longitude),
+                "altitude_m": float(detection.altitude),
+                "speed_ms": float(detection.speed),
+                "ai_confidence": detection.ai_confidence,
+                "distance_to_zone_m": 80.0 if detection.zone_id else 200.0,
+            },
+        )
     return detection
 
 

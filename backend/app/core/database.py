@@ -6,7 +6,7 @@ Resiliente: Conexión asíncrona a PostgreSQL con fallback automático a SQLite 
 from typing import AsyncGenerator
 import structlog
 from sqlalchemy.ext.asyncio import create_async_engine, async_sessionmaker, AsyncSession
-from sqlalchemy import select
+from sqlalchemy import select, text
 from app.core.config import settings
 from app.models.models import Base
 
@@ -162,6 +162,41 @@ async def _seed_data(session: AsyncSession):
         raise
 
 
+async def ensure_agent_schema_columns(conn, dialect_name: str | None = None) -> None:
+    """Agrega de forma idempotente columnas nuevas de agente en tablas existentes (PostgreSQL y SQLite)."""
+    dialect = (dialect_name or getattr(getattr(conn, "dialect", None), "name", "") or "").lower()
+    if dialect == "postgresql":
+        stmts = (
+            "ALTER TABLE agent_sessions ADD COLUMN IF NOT EXISTS context_summary TEXT",
+            "ALTER TABLE agent_traces ADD COLUMN IF NOT EXISTS spans_json JSON DEFAULT '[]'",
+            "ALTER TABLE agent_traces ADD COLUMN IF NOT EXISTS retries INTEGER NOT NULL DEFAULT 0",
+        )
+        for sql in stmts:
+            await conn.execute(text(sql))
+        return
+
+    if dialect == "sqlite":
+        expected = {
+            "agent_sessions": {
+                "context_summary": "TEXT",
+            },
+            "agent_traces": {
+                "spans_json": "JSON DEFAULT '[]'",
+                "retries": "INTEGER NOT NULL DEFAULT 0",
+            },
+        }
+        for table_name, columns in expected.items():
+            pragma_rows = (await conn.execute(text(f"PRAGMA table_info({table_name})"))).fetchall()
+            if not pragma_rows:
+                continue
+            existing_cols = {str(row[1]) for row in pragma_rows}
+            for col_name, col_ddl in columns.items():
+                if col_name not in existing_cols:
+                    await conn.execute(
+                        text(f"ALTER TABLE {table_name} ADD COLUMN {col_name} {col_ddl}")
+                    )
+
+
 async def init_db():
     """Inicializa tablas y datos semilla, aplicando fallback a SQLite si PostgreSQL no está disponible."""
     global engine, AsyncSessionLocal
@@ -169,6 +204,7 @@ async def init_db():
     try:
         async with engine.begin() as conn:
             await conn.run_sync(Base.metadata.create_all)
+            await ensure_agent_schema_columns(conn, engine.dialect.name)
             if engine.dialect.name == 'postgresql':
                 from app.core.spatial import initialize_spatial
                 await initialize_spatial(conn)
@@ -185,6 +221,7 @@ async def init_db():
         AsyncSessionLocal.configure(bind=engine)
         async with engine.begin() as conn:
             await conn.run_sync(Base.metadata.create_all)
+            await ensure_agent_schema_columns(conn, "sqlite")
         logger.info("Base de datos SQLite local inicializada exitosamente", url=sqlite_url)
 
     async with AsyncSessionLocal() as session:
