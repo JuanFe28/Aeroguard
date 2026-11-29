@@ -605,28 +605,17 @@
   justify-content: space-between;
   align-items: center;
   flex-wrap: wrap;
-  gap: var(--spacing-md);
-  padding: 12px 18px;
+  gap: 10px;
+  padding: 10px 14px;
   background: rgba(19, 28, 53, 0.85);
   border: 1px solid rgba(0, 212, 255, 0.22);
   border-radius: var(--radius-lg);
   box-shadow: var(--shadow-sm);
 }
-.agent-ws-simbar {
-  display: flex;
-  justify-content: space-between;
-  align-items: center;
-  flex-wrap: wrap;
-  gap: 8px;
-  padding: 8px 14px;
-  background: rgba(13, 20, 38, 0.82);
-  border: 1px solid rgba(0, 212, 255, 0.14);
-  border-radius: var(--radius-md);
-}
 .agent-ws-grid {
   display: grid;
-  grid-template-columns: minmax(0, 1.3fr) minmax(340px, 1fr);
-  gap: var(--spacing-lg);
+  grid-template-columns: minmax(0, 1.25fr) minmax(360px, 1fr);
+  gap: var(--spacing-md);
   align-items: stretch;
 }
 .agent-chat-panel,
@@ -637,13 +626,21 @@
   border: 1px solid var(--border-card);
   border-radius: var(--radius-lg);
   overflow: hidden;
-  min-height: 620px;
-  max-height: calc(100vh - 230px);
+  min-height: 640px;
+  max-height: calc(100vh - 155px);
+}
+.agent-quick-strip {
+  padding: 8px 12px;
+  border-bottom: 1px solid var(--border-card);
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+  background: rgba(13, 20, 38, 0.72);
 }
 .agent-chat-messages {
   flex: 1;
   overflow-y: auto;
-  padding: var(--spacing-md);
+  padding: 14px;
   display: flex;
   flex-direction: column;
   gap: 12px;
@@ -651,12 +648,19 @@
 }
 .agent-bubble-user,
 .agent-bubble-ai {
-  padding: 12px 14px;
+  padding: 12px 15px;
   border-radius: var(--radius-md);
   display: flex;
   flex-direction: column;
   gap: 8px;
-  max-width: 94%;
+  max-width: 96%;
+  overflow-wrap: anywhere;
+}
+.agent-bubble-ai-line {
+  margin: 0;
+  font-size: 13px;
+  line-height: 1.5;
+  color: var(--text-primary);
 }
 .agent-bubble-user {
   align-self: flex-end;
@@ -696,8 +700,8 @@
   gap: 8px;
   padding: 8px 10px;
   border-radius: var(--radius-sm);
-  background: rgba(0, 230, 118, 0.07);
-  border: 1px solid rgba(0, 230, 118, 0.28);
+  background: rgba(0, 230, 118, 0.08);
+  border: 1px solid rgba(0, 230, 118, 0.32);
   font-size: 11px;
 }
 .agent-hitl-inline {
@@ -710,8 +714,19 @@
   border: 1px solid rgba(255, 179, 0, 0.35);
   font-size: 11px;
 }
+.agent-hitl-rejected {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  padding: 8px 10px;
+  border-radius: var(--radius-sm);
+  background: rgba(255, 23, 68, 0.07);
+  border: 1px solid rgba(255, 23, 68, 0.28);
+  font-size: 11px;
+  color: var(--text-muted);
+}
 .agent-composer {
-  padding: var(--spacing-md);
+  padding: 10px 14px;
   border-top: 1px solid var(--border-card);
   background: var(--bg-secondary);
   display: flex;
@@ -719,21 +734,25 @@
   gap: 8px;
 }
 .agent-live-tabs {
-  display: flex;
+  display: grid;
+  grid-template-columns: repeat(4, minmax(0, 1fr));
   gap: 4px;
-  padding: 8px 10px;
+  padding: 8px;
   border-bottom: 1px solid var(--border-card);
   background: rgba(13, 20, 38, 0.9);
-  flex-wrap: wrap;
 }
 .agent-tab-btn {
-  padding: 5px 10px;
+  padding: 6px 4px;
   border-radius: var(--radius-sm);
   border: 1px solid transparent;
   background: transparent;
   color: var(--text-muted);
   font-size: 11px;
   font-weight: 600;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  text-align: center;
   cursor: pointer;
 }
 .agent-tab-btn.active {
@@ -744,14 +763,40 @@
 .agent-live-body {
   flex: 1;
   overflow-y: auto;
-  padding: var(--spacing-md);
+  padding: 12px;
   display: flex;
   flex-direction: column;
   gap: 10px;
 }
+.agent-kpi-grid {
+  display: grid;
+  grid-template-columns: repeat(4, minmax(0, 1fr));
+  gap: 8px;
+}
+.agent-kpi-tile {
+  padding: 8px 10px;
+  border-radius: var(--radius-sm);
+  border: 1px solid var(--glass-border);
+  background: rgba(13, 20, 38, 0.72);
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+}
+.agent-kpi-val {
+  font-family: var(--font-mono);
+  font-size: 16px;
+  font-weight: 700;
+  color: var(--text-primary);
+}
+.agent-kpi-lbl {
+  font-size: 10px;
+  color: var(--text-muted);
+  text-transform: uppercase;
+  letter-spacing: 0.4px;
+}
 .agent-ws-map-box {
   width: 100%;
-  height: 290px;
+  height: 300px;
   border-radius: var(--radius-md);
   border: 1px solid rgba(0, 212, 255, 0.22);
   overflow: hidden;

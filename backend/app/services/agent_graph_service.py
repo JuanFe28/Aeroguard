@@ -748,9 +748,13 @@ def _build_deterministic_summary(state: AgentGraphState) -> dict[str, Any]:
 
     if citations:
         top_c = citations[0]
-        parts.append(f"Protocolo ({top_c['source']} · {top_c['section']}): {top_c['snippet'][:180]}")
+        raw_snip = str(top_c.get("snippet") or "")
+        clean_snip = re.sub(r"[#*`]+", "", raw_snip)
+        clean_snip = re.sub(r"\s+", " ", clean_snip).strip()[:180]
+        clean_sec = re.sub(r"[#*`]+", "", str(top_c.get("section") or "")).strip()
+        parts.append(f"Protocolo ({top_c['source']} · {clean_sec}): {clean_snip}")
 
-    summary = " ".join(parts).strip() or "Consulta procesada con respaldo documental C-UAS."
+    summary = "\n".join(parts).strip() or "Consulta procesada con respaldo documental C-UAS."
     cite_ids = [c["doc_id"] for c in citations[:3] if c.get("doc_id")]
     return {
         "summary": summary[:2400],

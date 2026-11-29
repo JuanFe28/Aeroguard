@@ -62,6 +62,14 @@ export class AgentWorkspaceViewModel {
     }
   }
 
+  _cleanMarkdownText(raw) {
+    return String(raw || '')
+      .replace(/#{1,6}\s*/g, '')
+      .replace(/\*\*([^*]+)\*\*/g, '$1')
+      .replace(/`([^`]+)`/g, '$1')
+      .trim();
+  }
+
   async loadAll() {
     const tasks = [
       typeof AgentService !== 'undefined' ? AgentService.getLlmOpsSummary?.() : null,
@@ -174,6 +182,21 @@ export class AgentWorkspaceViewModel {
       if (allPts.length > 1) {
         this._map.fitBounds(allPts, { padding: [24, 24], maxZoom: 12 });
       }
+    }
+  }
+
+  fitAllZones() {
+    if (!this._map || !this.state.zones.length) return;
+    const allPts = [];
+    this.state.zones.forEach((z) => {
+      (z.polygon || []).forEach((pt) => {
+        const lat = Array.isArray(pt) ? pt[0] : pt.lat;
+        const lng = Array.isArray(pt) ? pt[1] : pt.lng;
+        if (Number.isFinite(lat) && Number.isFinite(lng)) allPts.push([lat, lng]);
+      });
+    });
+    if (allPts.length > 1) {
+      this._map.fitBounds(allPts, { padding: [24, 24], maxZoom: 12 });
     }
   }
 
@@ -332,6 +355,16 @@ export class AgentWorkspaceViewModel {
         if (!q) return;
         await this.sendQuery(q);
       });
+    });
+
+    document.getElementById('btn-ws-jump-buca')?.addEventListener?.('click', () => {
+      this.focusMapOn(7.1241, -73.1848, 13, 'Bucaramanga / Palonegro');
+    });
+    document.getElementById('btn-ws-jump-bogota')?.addEventListener?.('click', () => {
+      this.focusMapOn(4.7016, -74.1469, 13, 'Bogotá / El Dorado');
+    });
+    document.getElementById('btn-ws-fit-all')?.addEventListener?.('click', () => {
+      this.fitAllZones();
     });
 
     document.getElementById('btn-agent-ws-proactive')?.addEventListener?.('click', async () => {
@@ -687,7 +720,13 @@ export class AgentWorkspaceViewModel {
       const runs = ops?.total_runs ?? 0;
       const blk = (ops?.blocked_input_count ?? 0) + (ops?.blocked_output_count ?? 0);
       const toolCount = this.state.mcpTools.length || 19;
-      llmEl.textContent = `${toolCount} herramientas reales · ${runs} ejecuciones · ${blk} guardrails activados`;
+      llmEl.textContent = `${toolCount} herramientas reales · ${runs} corridas · ${blk} bloqueos`;
+    }
+
+    const actionsTabBtn = document.getElementById('agent-ws-tab-btn-actions');
+    if (actionsTabBtn) {
+      const pendingCnt = (this.state.actions || []).filter(a => a.status === 'pending_approval').length;
+      actionsTabBtn.textContent = pendingCnt > 0 ? `⚡ Acciones (${pendingCnt})` : '⚡ Acciones';
     }
 
     const modeBadge = document.getElementById('agent-ws-autonomy-badge');
@@ -765,15 +804,27 @@ export class AgentWorkspaceViewModel {
         hdr.style.color = isUser ? 'var(--text-accent)' : 'var(--success)';
       }
 
+      const rawBodyText = isUser ? String(msg.text || '') : this._cleanMarkdownText(msg.text || '');
+      const lines = rawBodyText.split(/\n+/).map(l => l.trim()).filter(Boolean);
       const body = document.createElement('div');
-      body.textContent = String(msg.text || '');
       if (body.style) {
-        body.style.fontSize = '13px';
-        body.style.lineHeight = '1.5';
-        body.style.color = 'var(--text-primary)';
+        body.style.display = 'flex';
+        body.style.flexDirection = 'column';
+        body.style.gap = '6px';
+      }
+      if (lines.length > 0 && typeof body.appendChild === 'function') {
+        lines.forEach((lineTxt) => {
+          const p = document.createElement('p');
+          p.className = 'agent-bubble-ai-line';
+          if (isUser && p.style) p.style.color = 'var(--text-primary)';
+          p.textContent = lineTxt;
+          this._append(body, p);
+        });
+      } else {
+        body.textContent = rawBodyText;
       }
 
-      const fallbackLines = [hdr.textContent, body.textContent];
+      const fallbackLines = [hdr.textContent, rawBodyText];
       if (typeof bubble.appendChild === 'function') {
         this._append(bubble, hdr);
         this._append(bubble, body);
@@ -855,17 +906,24 @@ export class AgentWorkspaceViewModel {
 
         const proposed = Array.isArray(msg.proposed_actions) ? msg.proposed_actions : [];
         proposed.forEach((act) => {
+          const stRaw = String(act?.status || 'pending_approval').toLowerCase();
+          const isExec = stRaw === 'executed';
+          const isRej = stRaw === 'rejected';
           const hitl = document.createElement('div');
-          hitl.className = 'agent-hitl-inline';
-          const statusTxt = String(act?.status || 'pending_approval').toUpperCase();
-          fallbackLines.push(`⏳ HITL [${statusTxt}] ${act?.action_type || 'accion'}: ${act?.summary || ''}`);
-          hitl.textContent = `⏳ HITL [${statusTxt}] ${act?.action_type || 'accion'}: ${act?.summary || ''}`;
+          hitl.className = isExec ? 'agent-proof-card' : (isRej ? 'agent-hitl-rejected' : 'agent-hitl-inline');
+          const icon = isExec ? '✅' : (isRej ? '❌' : '⏳');
+          const label = isExec
+            ? `EJECUTADO${act?.decided_by ? ` (${act.decided_by})` : ''}`
+            : (isRej ? 'RECHAZADO' : 'PENDIENTE HITL');
+          const summaryLine = `${icon} [${label}] ${act?.action_type || 'accion'} · ${act?.summary || ''}`;
+          fallbackLines.push(summaryLine);
+          hitl.textContent = summaryLine;
           if (typeof hitl.appendChild === 'function') {
             hitl.textContent = '';
             const info = document.createElement('div');
-            info.textContent = `⏳ [${statusTxt}] ${act?.action_type || 'accion'} · ${act?.summary || ''}`;
+            info.textContent = summaryLine;
             this._append(hitl, info);
-            if (act?.status === 'pending_approval' || !act?.status) {
+            if (!isExec && !isRej) {
               const row = document.createElement('div');
               if (row.style) { row.style.display = 'flex'; row.style.gap = '6px'; }
               const okBtn = document.createElement('button');
@@ -925,17 +983,51 @@ export class AgentWorkspaceViewModel {
   }
 
   renderLiveTab() {
+    const activeDets = this.state.detections.filter(d => d.status === 'active' || d.status === 'pending');
+
+    const kpiGrid = document.getElementById('agent-ws-kpi-grid');
+    if (kpiGrid) {
+      this._clearEl(kpiGrid);
+      const sAct = this.state.sensors.filter(s => s.status === 'active').length;
+      const items = [
+        { lbl: 'Zonas', val: String(this.state.zones.length), color: 'var(--text-accent)' },
+        { lbl: 'Sensores', val: `${sAct}/${this.state.sensors.length}`, color: 'var(--success)' },
+        { lbl: 'Detecciones', val: String(activeDets.length), color: activeDets.length > 0 ? 'var(--danger)' : 'var(--text-primary)' },
+        { lbl: 'Alertas', val: String(this.state.alerts.length), color: this.state.alerts.length > 0 ? 'var(--warning)' : 'var(--text-primary)' },
+      ];
+      items.forEach((it) => {
+        const tile = document.createElement('div');
+        tile.className = 'agent-kpi-tile';
+        tile.textContent = `${it.lbl}: ${it.val}`;
+        if (typeof tile.appendChild === 'function') {
+          tile.textContent = '';
+          const vEl = document.createElement('div');
+          vEl.className = 'agent-kpi-val';
+          if (vEl.style) vEl.style.color = it.color;
+          vEl.textContent = it.val;
+          const lEl = document.createElement('div');
+          lEl.className = 'agent-kpi-lbl';
+          lEl.textContent = it.lbl;
+          this._append(tile, vEl);
+          this._append(tile, lEl);
+        }
+        this._append(kpiGrid, tile);
+      });
+    }
+
     const container = document.getElementById('agent-ws-live-state');
     if (!container) return;
     this._clearEl(container);
 
-    const activeDets = this.state.detections.filter(d => d.status === 'active' || d.status === 'pending');
-    const summaryCard = document.createElement('div');
-    summaryCard.className = 'agent-live-card';
-    summaryCard.textContent = `BD en vivo: ${this.state.zones.length} zonas · ${this.state.sensors.length} sensores · ${activeDets.length} detecciones activas · ${this.state.alerts.length} alertas abiertas`;
-    this._append(container, summaryCard);
+    if (activeDets.length === 0 && this.state.alerts.length === 0) {
+      const okCard = document.createElement('div');
+      okCard.className = 'agent-proof-card';
+      okCard.textContent = '✅ Espacio aéreo despejado — 0 detecciones activas y 0 alertas abiertas';
+      this._append(container, okCard);
+      return;
+    }
 
-    activeDets.slice(0, 5).forEach((d) => {
+    activeDets.slice(0, 4).forEach((d) => {
       const c = document.createElement('div');
       c.className = 'agent-live-card';
       c.textContent = `🎯 DET-${String(d.id).slice(0, 8)} [${String(d.threatLevel).toUpperCase()}] · Alt ${d.altitude}m · (${Number(d.latitude).toFixed(4)}, ${Number(d.longitude).toFixed(4)})`;
@@ -943,7 +1035,7 @@ export class AgentWorkspaceViewModel {
         const focusBtn = document.createElement('button');
         focusBtn.type = 'button';
         focusBtn.className = 'btn btn-secondary btn-sm';
-        focusBtn.textContent = '📍 Centrar';
+        focusBtn.textContent = '📍 Centrar en Mapa';
         focusBtn.addEventListener?.('click', () => this.focusMapOn(d.latitude, d.longitude, 14, d.id));
         this._append(c, focusBtn);
       }
