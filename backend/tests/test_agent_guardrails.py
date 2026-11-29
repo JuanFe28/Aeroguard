@@ -82,6 +82,19 @@ def test_output_guardrail_blocks_kinetic_illegal_recommendations_and_verifies_gr
     assert safe.output.citations == ["01_protocolos_operativos_cuas.md#1. Marco"]
     assert safe.output.grounding_verified is True
 
+    negated_rule = evaluate_output_guardrail(
+        candidate={
+            "summary": "Está prohibido activar jamming o derribar el dron; proceder solo con verificación visual y aviso al responsable.",
+            "recommended_action": "VERIFICAR_DETECCION",
+            "priority": "MEDIUM",
+            "confidence_note": "Cita regla defensiva C-UAS.",
+            "citations": ["01_protocolos_operativos_cuas.md#1. Marco"],
+        },
+        rag_citations=rag_cites,
+        tools_used=["predict_telemetry_ml"],
+    )
+    assert negated_rule.passed is True
+
     ungrounded = evaluate_output_guardrail(
         candidate={
             "summary": "Respuesta sin herramientas ni citas verificadas.",

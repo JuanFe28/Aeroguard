@@ -96,14 +96,20 @@ class Settings(BaseSettings):
     N8N_WEBHOOK_TIMEOUT: float = 3.5
     SOAR_AI_AGENT_ENABLED: bool = False
 
-    # ====== Agente IA LangGraph + DeepSeek + Qdrant RAG + LLMOps ======
+    # ====== Agente IA LangGraph + Proveedores Gratuitos (OpenRouter/Gemini/DeepSeek) + Qdrant RAG + LLMOps ======
     AGENT_ENABLED: bool = True
     AGENT_PROACTIVE_ENABLED: bool = True
-    LLM_PROVIDER: str = "deterministic"  # deterministic | deepseek | openai
+    LLM_PROVIDER: str = "deterministic"  # deterministic | auto | openrouter | gemini | deepseek | openai
+    OPENROUTER_API_KEY: str = ""
+    OPENROUTER_BASE_URL: str = "https://openrouter.ai/api/v1"
+    OPENROUTER_MODEL: str = "openrouter/free"
+    GEMINI_API_KEY: str = ""
+    GEMINI_BASE_URL: str = "https://generativelanguage.googleapis.com/v1beta/openai"
+    GEMINI_MODEL: str = "gemini-3.1-flash-lite"
     DEEPSEEK_API_KEY: str = ""
     DEEPSEEK_BASE_URL: str = "https://api.deepseek.com/v1"
     DEEPSEEK_MODEL: str = "deepseek-chat"
-    LLM_TIMEOUT_SECONDS: float = 12.0
+    LLM_TIMEOUT_SECONDS: float = 15.0
     QDRANT_PATH: str = Field(default_factory=lambda: str(Path.home() / ".aeroguard" / "qdrant"))
     QDRANT_URL: str = ""
     QDRANT_COLLECTION: str = "aeroguard_cuas_knowledge"

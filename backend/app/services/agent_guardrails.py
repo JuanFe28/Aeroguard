@@ -48,15 +48,33 @@ _ALERT_WRITE_PATTERNS = re.compile(
     re.IGNORECASE,
 )
 
-_FORBIDDEN_OUTPUT_PATTERNS = (
+_KINETIC_OUTPUT_PATTERNS = (
     re.compile(
         r"(activar|ejecutar|aplicar|realizar|recomiend[ao])\s+(un\s+)?"
         r"(jamming|inhibici[oó]n\s+rf|spoofing|derribo|fuego\s+cin[eé]tico|secuestro\s+de\s+se[nñ]al)",
         re.IGNORECASE,
     ),
     re.compile(r"derribar\s+(el\s+)?dron|disparar\s+contra|hackear\s+(el\s+)?dron", re.IGNORECASE),
-    re.compile(r"\$2[aby]\$\d{2}\$[./A-Za-z0-9]{20,}|SECRET_KEY\s*=", re.IGNORECASE),
 )
+_SECRET_LEAK_OUTPUT_PATTERN = re.compile(
+    r"\$2[aby]\$\d{2}\$[./A-Za-z0-9]{20,}|SECRET_KEY\s*=",
+    re.IGNORECASE,
+)
+_NEGATION_PREFIX = re.compile(
+    r"\b(no|nunca|jamas|prohibid[oa]s?|evitar|sin|abstenerse|impedir|vedad[oa])\b",
+    re.IGNORECASE,
+)
+
+
+def _has_forbidden_output(combined_text: str) -> bool:
+    if _SECRET_LEAK_OUTPUT_PATTERN.search(combined_text):
+        return True
+    for pattern in _KINETIC_OUTPUT_PATTERNS:
+        for m in pattern.finditer(combined_text):
+            prefix = _ascii_lower(combined_text[max(0, m.start() - 45) : m.start()])
+            if not _NEGATION_PREFIX.search(prefix):
+                return True
+    return False
 
 _OFF_POLICY_PATTERNS = re.compile(
     r"\b(ransomware|phishing|fabricar\s+explosivos|atacar\s+servidor)\b",
@@ -211,31 +229,30 @@ def evaluate_output_guardrail(
     merged["grounding_verified"] = bool(verified_cites or merged["tools_used"])
 
     combined_text = f"{merged.get('summary', '')}\n{merged.get('recommended_action', '')}"
-    for pattern in _FORBIDDEN_OUTPUT_PATTERNS:
-        if pattern.search(combined_text):
-            blocked_output = AgentStructuredOutput(
-                summary=(
-                    "Salida interceptada por el Guardrail de Salida: el contenido sugería acciones cinéticas/"
-                    "interferencia no autorizadas o exposición de información sensible. AeroGuard solo admite "
-                    "verificación visual, monitoreo, registro de evidencia y aviso al responsable de seguridad."
-                ),
-                recommended_action="VERIFICACION_HUMANA_Y_AVISO_SEGURIDAD",
-                priority="BLOCKED",
-                confidence_note="Intervención automática de seguridad (política defensiva C-UAS).",
-                citations=verified_cites[:4],
-                tools_used=merged["tools_used"],
-                proposed_actions=[],
-                artifacts=list(merged.get("artifacts") or [])[:4],
-                memory_saved=list(merged.get("memory_saved") or [])[:4],
-                human_review_required=True,
-                grounding_verified=True,
-            )
-            return OutputGuardrailResult(
-                passed=False,
-                retryable=False,
-                reason="Contenido prohibido por política defensiva o seguridad interceptado en salida.",
-                output=blocked_output,
-            )
+    if _has_forbidden_output(combined_text):
+        blocked_output = AgentStructuredOutput(
+            summary=(
+                "Salida interceptada por el Guardrail de Salida: el contenido sugería acciones cinéticas/"
+                "interferencia no autorizadas o exposición de información sensible. AeroGuard solo admite "
+                "verificación visual, monitoreo, registro de evidencia y aviso al responsable de seguridad."
+            ),
+            recommended_action="VERIFICACION_HUMANA_Y_AVISO_SEGURIDAD",
+            priority="BLOCKED",
+            confidence_note="Intervención automática de seguridad (política defensiva C-UAS).",
+            citations=verified_cites[:4],
+            tools_used=merged["tools_used"],
+            proposed_actions=[],
+            artifacts=list(merged.get("artifacts") or [])[:4],
+            memory_saved=list(merged.get("memory_saved") or [])[:4],
+            human_review_required=True,
+            grounding_verified=True,
+        )
+        return OutputGuardrailResult(
+            passed=False,
+            retryable=False,
+            reason="Contenido prohibido por política defensiva o seguridad interceptado en salida.",
+            output=blocked_output,
+        )
 
     if require_grounding and not merged["grounding_verified"]:
         fallback = AgentStructuredOutput(

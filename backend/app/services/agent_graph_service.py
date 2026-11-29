@@ -14,8 +14,9 @@ Ciclo explícito (StateGraph + espejo secuencial si falta wheel opcional):
                                              v
                                      persist_and_trace -> END
 
-Soporta DeepSeek API con native tool-calling (sin `response_format` durante el loop
-de herramientas) y planificador multi-paso determinista offline automático.
+Soporta proveedores OpenAI-compatible gratuitos (OpenRouter `openrouter/free`, Google Gemini)
+y DeepSeek con native tool-calling y failover automático (`auto`: OpenRouter -> Gemini -> DeepSeek),
+sin enviar `response_format` junto con `tools`, y con planificador determinista multi-paso offline.
 """
 
 from __future__ import annotations
@@ -71,6 +72,7 @@ class AgentGraphState(TypedDict, total=False):
     zone: Optional[dict[str, Any]]
     dispatch_event: bool
     proactive: bool
+    force_deterministic: bool
     memory_history: list[dict[str, str]]
     context_summary: Optional[str]
     long_term_memories: list[dict[str, Any]]
@@ -151,13 +153,7 @@ def _route_after_agent_decide(state: AgentGraphState) -> Literal["execute_tools"
 
 
 def _route_after_guardrail_out(state: AgentGraphState) -> Literal["retry_decide", "persist"]:
-    if (
-        not state.get("guardrail_out_passed", True)
-        and state.get("guardrail_out_retryable", False)
-        and int(state.get("guardrail_retries", 0)) < MAX_GUARDRAIL_RETRIES
-    ):
-        return "retry_decide"
-    return "persist"
+    return "retry_decide" if state.get("status") == "retry" else "persist"
 
 
 async def _node_perceive(state: AgentGraphState, config: RunnableConfig) -> dict[str, Any]:
@@ -531,27 +527,109 @@ def _build_deterministic_summary(state: AgentGraphState) -> dict[str, Any]:
     }
 
 
+_ALLOWED_PRIORITIES = {"NORMAL", "MEDIUM", "HIGH", "CRITICAL", "INDETERMINATE", "BLOCKED"}
+_PRIORITY_ALIASES = {
+    "LOW": "NORMAL",
+    "BAJA": "NORMAL",
+    "BAJO": "NORMAL",
+    "INFO": "NORMAL",
+    "NONE": "NORMAL",
+    "REVIEW": "MEDIUM",
+    "MEDIA": "MEDIUM",
+    "MODERATE": "MEDIUM",
+    "ALTA": "HIGH",
+    "ALTO": "HIGH",
+    "SEVERE": "CRITICAL",
+    "CRITICA": "CRITICAL",
+    "CRITICO": "CRITICAL",
+    "URGENT": "CRITICAL",
+}
+
+
+def _extract_json_dict(raw_text: str) -> Optional[dict[str, Any]]:
+    cleaned = (raw_text or "").strip()
+    if not cleaned:
+        return None
+
+    candidates: list[str] = [cleaned]
+    for match in re.finditer(r"```(?:json)?\s*([\s\S]*?)\s*```", cleaned, flags=re.IGNORECASE):
+        candidates.append(match.group(1).strip())
+    first_brace = cleaned.find("{")
+    last_brace = cleaned.rfind("}")
+    if first_brace != -1 and last_brace > first_brace:
+        candidates.append(cleaned[first_brace : last_brace + 1])
+
+    for cand in candidates:
+        try:
+            parsed = json.loads(cand)
+            if isinstance(parsed, dict):
+                return parsed
+        except Exception:
+            continue
+    return None
+
+
 def _parse_json_or_wrap(raw_text: str, state: AgentGraphState) -> dict[str, Any]:
     cleaned = (raw_text or "").strip()
-    fence = re.search(r"```(?:json)?\s*(\{.*?\})\s*```", cleaned, flags=re.DOTALL)
-    candidate_str = fence.group(1) if fence else cleaned
-    try:
-        parsed = json.loads(candidate_str)
-        if isinstance(parsed, dict):
+    parsed = _extract_json_dict(cleaned)
+    has_proposed = bool(state.get("proposed_actions"))
+
+    if parsed is not None:
+        raw_summary = parsed.get("summary")
+        if not isinstance(raw_summary, str) or len(raw_summary.strip()) < 5:
+            # Preserva dict incompleto (p. ej. "{}") para activar validación/reintento en guardrail_out.
             parsed.setdefault("tools_used", list(state.get("tools_called") or []))
             parsed.setdefault("proposed_actions", list(state.get("proposed_actions") or []))
             parsed.setdefault("artifacts", list(state.get("artifacts") or []))
             parsed.setdefault("memory_saved", list(state.get("memory_saved") or []))
             return parsed
-    except Exception:
-        pass
+
+        normalized = dict(parsed)
+        normalized["summary"] = raw_summary.strip()[:2400]
+
+        raw_prio = str(normalized.get("priority") or "").strip().upper()
+        mapped_prio = _PRIORITY_ALIASES.get(raw_prio, raw_prio)
+        if mapped_prio not in _ALLOWED_PRIORITIES:
+            mapped_prio = "HIGH" if has_proposed else "MEDIUM"
+        normalized["priority"] = mapped_prio
+
+        raw_action = str(normalized.get("recommended_action") or "").strip()
+        if len(raw_action) < 3:
+            raw_action = "APROBACION_HUMANA_REQUERIDA" if has_proposed else "VERIFICAR_DETECCION"
+        normalized["recommended_action"] = raw_action[:120]
+
+        raw_note = str(normalized.get("confidence_note") or "").strip()
+        if len(raw_note) < 5:
+            raw_note = "Respuesta consolidada con respaldo de herramientas y RAG C-UAS (revisión humana obligatoria)."
+        normalized["confidence_note"] = raw_note[:400]
+
+        raw_cites = normalized.get("citations")
+        if isinstance(raw_cites, list):
+            clean_cites: list[str] = []
+            for item in raw_cites:
+                if isinstance(item, Mapping):
+                    val = str(item.get("doc_id") or item.get("source") or "").strip()
+                else:
+                    val = str(item).strip()
+                if val:
+                    clean_cites.append(val)
+            normalized["citations"] = clean_cites[:8]
+        else:
+            normalized["citations"] = [c["doc_id"] for c in (state.get("rag_citations") or [])[:3] if c.get("doc_id")]
+
+        normalized.setdefault("tools_used", list(state.get("tools_called") or []))
+        normalized.setdefault("proposed_actions", list(state.get("proposed_actions") or []))
+        normalized.setdefault("artifacts", list(state.get("artifacts") or []))
+        normalized.setdefault("memory_saved", list(state.get("memory_saved") or []))
+        normalized["human_review_required"] = True
+        return normalized
 
     citations = [c["doc_id"] for c in (state.get("rag_citations") or [])[:3] if c.get("doc_id")]
     return {
-        "summary": cleaned[:2400] or "Evaluación completada por DeepSeek con respaldo de herramientas.",
-        "recommended_action": "APROBACION_HUMANA_REQUERIDA" if state.get("proposed_actions") else "VERIFICAR_DETECCION",
-        "priority": "HIGH" if state.get("proposed_actions") else "MEDIUM",
-        "confidence_note": "Respuesta consolidada desde DeepSeek API (sujeta a verificación humana).",
+        "summary": cleaned[:2400] or "Evaluación completada con respaldo de herramientas.",
+        "recommended_action": "APROBACION_HUMANA_REQUERIDA" if has_proposed else "VERIFICAR_DETECCION",
+        "priority": "HIGH" if has_proposed else "MEDIUM",
+        "confidence_note": "Respuesta consolidada por LLM (sujeta a verificación humana).",
         "citations": citations,
         "tools_used": list(state.get("tools_called") or []),
         "proposed_actions": list(state.get("proposed_actions") or [])[:6],
@@ -587,6 +665,49 @@ def _build_initial_llm_messages(state: AgentGraphState) -> list[dict[str, Any]]:
     ]
 
 
+def _resolve_llm_candidates(provider_cfg: str) -> list[dict[str, Any]]:
+    openrouter_cand = None
+    if (settings.OPENROUTER_API_KEY or "").strip():
+        openrouter_cand = {
+            "name": "openrouter",
+            "base_url": settings.OPENROUTER_BASE_URL,
+            "api_key": settings.OPENROUTER_API_KEY.strip(),
+            "model": settings.OPENROUTER_MODEL,
+            "extra_headers": {
+                "HTTP-Referer": settings.PUBLIC_FRONTEND_URL,
+                "X-Title": "AeroGuard C-UAS",
+            },
+        }
+    gemini_cand = None
+    if (settings.GEMINI_API_KEY or "").strip():
+        gemini_cand = {
+            "name": "gemini",
+            "base_url": settings.GEMINI_BASE_URL,
+            "api_key": settings.GEMINI_API_KEY.strip(),
+            "model": settings.GEMINI_MODEL,
+            "extra_headers": {},
+        }
+    deepseek_cand = None
+    if (settings.DEEPSEEK_API_KEY or "").strip():
+        deepseek_cand = {
+            "name": "deepseek",
+            "base_url": settings.DEEPSEEK_BASE_URL,
+            "api_key": settings.DEEPSEEK_API_KEY.strip(),
+            "model": settings.DEEPSEEK_MODEL,
+            "extra_headers": {},
+        }
+
+    if provider_cfg == "openrouter":
+        return [openrouter_cand] if openrouter_cand else []
+    if provider_cfg == "gemini":
+        return [gemini_cand] if gemini_cand else []
+    if provider_cfg in {"deepseek", "openai"}:
+        return [deepseek_cand] if deepseek_cand else []
+    if provider_cfg == "auto":
+        return [c for c in (openrouter_cand, gemini_cand, deepseek_cand) if c is not None]
+    return []
+
+
 async def _node_agent_decide(state: AgentGraphState, config: RunnableConfig) -> dict[str, Any]:
     t0 = time.perf_counter()
     iteration = int(state.get("iteration", 0))
@@ -604,71 +725,91 @@ async def _node_agent_decide(state: AgentGraphState, config: RunnableConfig) -> 
         )
 
     provider_cfg = settings.LLM_PROVIDER.strip().lower()
-    use_deepseek = provider_cfg in {"deepseek", "openai"} and bool(settings.DEEPSEEK_API_KEY)
+    use_det_only = bool(state.get("force_deterministic") or state.get("provider") == "deterministic_fallback")
+    candidates = [] if use_det_only else _resolve_llm_candidates(provider_cfg)
 
     pending_calls: list[dict[str, Any]] = []
     candidate: Optional[dict[str, Any]] = None
     provider_used = state.get("provider") or "deterministic"
     tokens = int(state.get("estimated_tokens", 0))
+    llm_succeeded = False
 
-    if use_deepseek:
-        url = f"{settings.DEEPSEEK_BASE_URL.rstrip('/')}/chat/completions"
-        headers = {
-            "Authorization": f"Bearer {settings.DEEPSEEK_API_KEY}",
-            "Content-Type": "application/json",
-        }
-        # Ajuste obligatorio: NO enviar response_format junto con tools para evitar conflicto con message.tool_calls
-        body: dict[str, Any] = {
-            "model": settings.DEEPSEEK_MODEL,
-            "temperature": 0.1,
-            "messages": llm_messages,
-        }
-        if iteration < MAX_TOOL_ITERATIONS:
-            body["tools"] = OPENAI_TOOL_DEFINITIONS
-            body["tool_choice"] = "auto"
+    if candidates:
+        for cand in candidates:
+            url = f"{str(cand['base_url']).rstrip('/')}/chat/completions"
+            headers = {
+                "Authorization": f"Bearer {cand['api_key']}",
+                "Content-Type": "application/json",
+                **cand.get("extra_headers", {}),
+            }
+            # Ajuste obligatorio: NO enviar response_format junto con tools para evitar conflicto con message.tool_calls
+            body: dict[str, Any] = {
+                "model": cand["model"],
+                "temperature": 0.1,
+                "messages": llm_messages,
+            }
+            if iteration < MAX_TOOL_ITERATIONS:
+                body["tools"] = OPENAI_TOOL_DEFINITIONS
+                body["tool_choice"] = "auto"
 
-        try:
-            async with httpx.AsyncClient(timeout=settings.LLM_TIMEOUT_SECONDS) as client:
-                resp = await client.post(url, json=body, headers=headers)
-            if resp.status_code == 200:
-                payload = resp.json()
-                msg = payload["choices"][0]["message"]
-                usage = payload.get("usage") or {}
-                tokens += int(usage.get("total_tokens") or 80)
-                tool_calls = msg.get("tool_calls") or []
-                if tool_calls and iteration < MAX_TOOL_ITERATIONS:
-                    llm_messages.append(
-                        {
-                            "role": "assistant",
-                            "content": msg.get("content") or "",
-                            "tool_calls": tool_calls,
-                        }
-                    )
-                    for idx, tc in enumerate(tool_calls):
-                        fn = tc.get("function") or {}
-                        raw_args = fn.get("arguments") or "{}"
-                        try:
-                            parsed_args = json.loads(raw_args) if isinstance(raw_args, str) else dict(raw_args)
-                        except Exception:
-                            parsed_args = {}
-                        pending_calls.append(
+            try:
+                async with httpx.AsyncClient(timeout=settings.LLM_TIMEOUT_SECONDS) as client:
+                    resp = await client.post(url, json=body, headers=headers)
+                if resp.status_code == 200:
+                    payload = resp.json()
+                    msg = ((payload.get("choices") or [{}])[0]).get("message") or {}
+                    usage = payload.get("usage") or {}
+                    tool_calls = msg.get("tool_calls") or []
+                    raw_txt = str(msg.get("content") or "")
+                    if tool_calls and iteration < MAX_TOOL_ITERATIONS:
+                        tokens += int(usage.get("total_tokens") or 80)
+                        llm_messages.append(
                             {
-                                "id": str(tc.get("id") or f"call_{iteration}_{idx}"),
-                                "name": str(fn.get("name") or ""),
-                                "arguments": parsed_args,
+                                "role": "assistant",
+                                "content": raw_txt,
+                                "tool_calls": tool_calls,
                             }
                         )
-                    provider_used = "deepseek"
+                        for idx, tc in enumerate(tool_calls):
+                            fn = tc.get("function") or {}
+                            raw_args = fn.get("arguments") or "{}"
+                            try:
+                                parsed_args = json.loads(raw_args) if isinstance(raw_args, str) else dict(raw_args)
+                            except Exception:
+                                parsed_args = {}
+                            pending_calls.append(
+                                {
+                                    "id": str(tc.get("id") or f"call_{iteration}_{idx}"),
+                                    "name": str(fn.get("name") or ""),
+                                    "arguments": parsed_args,
+                                }
+                            )
+                        provider_used = cand["name"]
+                        llm_succeeded = True
+                        break
+                    if raw_txt.strip():
+                        tokens += int(usage.get("total_tokens") or 80)
+                        candidate = _parse_json_or_wrap(raw_txt, state)
+                        provider_used = cand["name"]
+                        llm_succeeded = True
+                        break
+                    logger.warning("Proveedor LLM devolvió respuesta vacía; probando siguiente", provider=cand["name"], model=cand["model"])
                 else:
-                    raw_txt = str(msg.get("content") or "")
-                    candidate = _parse_json_or_wrap(raw_txt, state)
-                    provider_used = "deepseek"
-            else:
-                logger.warning("DeepSeek respondió código inesperado; usando planificador local", status_code=resp.status_code)
-                provider_used = "deterministic_fallback"
-                pending_calls, candidate = _deterministic_plan_step(state)
-        except Exception as exc:
-            logger.warning("DeepSeek API no disponible; activando planificador determinista multi-paso", error=str(exc))
+                    logger.warning(
+                        "Proveedor LLM respondió código inesperado; probando siguiente",
+                        provider=cand["name"],
+                        model=cand["model"],
+                        status_code=resp.status_code,
+                    )
+            except Exception as exc:
+                logger.warning(
+                    "Proveedor LLM no disponible; probando siguiente",
+                    provider=cand["name"],
+                    model=cand["model"],
+                    error_type=type(exc).__name__,
+                )
+
+        if not llm_succeeded:
             provider_used = "deterministic_fallback"
             pending_calls, candidate = _deterministic_plan_step(state)
     else:
@@ -1027,18 +1168,20 @@ class AgentGraphService:
         zone: Optional[Mapping[str, Any]] = None,
         dispatch_event: bool = False,
         proactive: bool = False,
+        force_deterministic: bool = False,
         db: Optional[AsyncSession] = None,
     ) -> dict[str, Any]:
         initial_state: AgentGraphState = {
             "query": query,
             "session_id": session_id,
-            "user_id": user_id,
             "username": username,
+            "user_id": user_id,
             "user_role": user_role,
             "telemetry": dict(telemetry) if telemetry else None,
             "zone": dict(zone) if zone else None,
             "dispatch_event": bool(dispatch_event),
             "proactive": bool(proactive),
+            "force_deterministic": bool(force_deterministic),
             "iteration": 0,
             "guardrail_retries": 0,
             "guardrail_feedback": "",

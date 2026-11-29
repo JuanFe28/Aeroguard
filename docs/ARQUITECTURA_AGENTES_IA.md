@@ -8,10 +8,11 @@ Documento técnico y operativo del **Módulo B (Agentes Inteligentes de Acción 
 
 En AeroGuard el agente opera como un **sistema híbrido neuro-simbólico con bucle cíclico real**, acotado por políticas defensivas C-UAS, control RBAC por rol y confirmación **Human-in-the-Loop (HITL)** antes de ejecutar acciones de alto impacto:
 
-1. **Motor de Razonamiento (`DeepSeek Native Tool-Calling` + Fallback Multi-Paso Determinista):**
+1. **Motor de Razonamiento Multi-Proveedor Gratuito (`OpenRouter` / `Gemini` / `DeepSeek`) + Fallback Determinista:**
    Configurado en `backend/app/core/config.py` y orquestado en `_node_agent_decide` dentro de `backend/app/services/agent_graph_service.py`.
-   - Con `LLM_PROVIDER=deepseek` y `DEEPSEEK_API_KEY`, envía `tools = OPENAI_TOOL_DEFINITIONS` con `tool_choice="auto"` **sin** `response_format` durante el loop de herramientas para respetar `message.tool_calls` (máximo 4 iteraciones).
-   - Sin clave externa o en modo *offline*/CI (`LLM_PROVIDER=deterministic`), el planificador `_deterministic_plan_step` encadena lectura analítica (iteración 0) + propuestas/acciones reales (iteración 1) bajo los mismos nodos del grafo.
+   - Con `LLM_PROVIDER=auto` (recomendado sin costo), prueba en cascada las claves disponibles en orden **`openrouter` (`openrouter/free`) -> `gemini` (`gemini-3.1-flash-lite`) -> `deepseek` (`deepseek-chat`)** usando la API OpenAI-compatible con `tools = OPENAI_TOOL_DEFINITIONS` y `tool_choice="auto"` **sin** enviar `response_format` junto con `tools` (máximo 4 iteraciones). También puede fijarse un proveedor específico (`openrouter`, `gemini` o `deepseek`).
+   - Si algún proveedor gratuito devuelve error temporal o *rate limit* (`429`/`503`), pasa automáticamente al siguiente proveedor y, en último término, al planificador determinista multi-paso (`_deterministic_plan_step`).
+   - En modo *offline*/CI o en la Eval Suite aislada (`LLM_PROVIDER=deterministic` o `force_deterministic=True`), ejecuta 100 % local sin consumir cuotas externas.
 2. **Catálogo Unificado de 11 Herramientas (`agent_tools.py` + MCP JSON-RPC 2.0):**
    - **Lectura y conocimiento (6):** `search_cuas_knowledge` (RAG Qdrant), `get_operational_snapshot` (zonas/sensores/alertas BD), `evaluate_goal_agent` (`goal_based_agent.py`), `predict_telemetry_ml` (Random Forest / Regresión Lineal / Regresión Logística / K-Means), `get_incursion_forecast` (ARIMA 14d), `recall_site_memory` (`AgentMemory`).
    - **Acción bajo riesgo bajo / directa (3):** `save_site_memory` (`alerts:write`), `triage_alert` en modo `acknowledge` (`AlertStatus.ASSIGNED`), `generate_forensic_report` (`reports:write`, genera PDF o Excel real con hash SHA-256 mediante `persist_report()`).
@@ -34,7 +35,7 @@ flowchart LR
     PER --> GIN["2. guardrail_in (Prompt Injection + Secretos + RBAC)"]
     GIN -->|Bloqueado| FBLK["2b. finalize_blocked"]
     GIN -->|Permitido| RAG["3. retrieve_rag (Qdrant embebido 512d + rerank híbrido)"]
-    RAG --> DEC["4. agent_decide (DeepSeek native tool_calls / Fallback)"]
+    RAG --> DEC["4. agent_decide (OpenRouter / Gemini / DeepSeek / Fallback)"]
     DEC -->|tool_calls < 4| TOOLS["5. execute_tools (Lectura + Acciones Directas / HITL)"]
     TOOLS --> DEC
     DEC -->|Borrador JSON final| GOUT["6. guardrail_out (Pydantic v2 + Anti-cinético + Grounding)"]
@@ -123,34 +124,36 @@ Todo el renderizado usa exclusivamente `document.createElement()` y `.textConten
 
 ---
 
-## 7. Guía Práctica Paso a Paso con `DEEPSEEK_API_KEY` (Local y Oracle Cloud)
+## 7. Guía Práctica Paso a Paso con APIs Gratuitas (`OpenRouter` + `Gemini`) o `DeepSeek`
 
-> Regla de seguridad: **nunca** pegues tu clave real en archivos rastreados por Git ni en commits; cárgala solo por variables de entorno o `.env` fuera de Git.
+> Regla de seguridad: **nunca** pegues tus claves reales en archivos rastreados por Git ni en commits; úsalas desde tus variables de entorno del sistema o un `.env` privado fuera de Git.
 
-### 7.1 Ejecución y Prueba Local (Windows PowerShell)
+### 7.1 Ejecución y Prueba Local (Windows PowerShell usando tus APIs gratuitas)
 
-1. **Verificar Eval Suite offline (18 casos, 0 créditos de API):**
+Si ya tienes `OPENROUTER_API_KEY` y/o `GEMINI_API_KEY` definidas en tus variables de entorno de Windows, **no necesitas escribir ninguna clave en el comando** — `LLM_PROVIDER="auto"` las toma automáticamente con failover hacia el modo determinista:
+
+1. **Verificar Eval Suite offline (18 casos, 0 consumo de cuota API):**
    ```powershell
    $env:PYTHONPATH="backend"
    .\.venv\Scripts\python.exe backend/scripts/evaluate_agent.py
    ```
-2. **Activar DeepSeek API solo en tu sesión local y levantar el backend FastAPI:**
+2. **Levantar el backend FastAPI en modo gratuito (`auto`: OpenRouter -> Gemini -> Fallback):**
    ```powershell
    $env:DATABASE_URL="sqlite+aiosqlite:///./.local/aeroguard_dev.db"
    $env:ALLOW_SQLITE_FALLBACK="true"
    $env:SEED_DEMO_DATA="true"
    $env:ALLOW_DEMO_TOKENS="true"
-   $env:LLM_PROVIDER="deepseek"
-   $env:DEEPSEEK_API_KEY="PEGA_AQUI_TU_CLAVE_DEEPSEEK"
-   $env:DEEPSEEK_MODEL="deepseek-chat"
-   $env:DEEPSEEK_BASE_URL="https://api.deepseek.com/v1"
+   $env:LLM_PROVIDER="auto"
+   # Opcional: forzar uno específico ("openrouter" o "gemini") o sobreescribir modelo:
+   # $env:OPENROUTER_MODEL="openrouter/free"
+   # $env:GEMINI_MODEL="gemini-flash-latest"
    $env:PYTHONPATH="backend"
    .\.venv\Scripts\python.exe -m uvicorn app.main:app --host 127.0.0.1 --port 8000
    ```
-3. **Probar por `curl`/PowerShell o en la SPA:**
+3. **Probar en la SPA:**
    - Abrir la SPA en el navegador e iniciar sesión como **`admin`** (requerido para confirmar `create_temp_geofence` en el mapa; `operator1` puede probar triaje y memoria, `analyst1` puede generar PDF).
    - Probar en el **Monitor Agéntico**:
-     1. Clic en **`Geocerca + PDF`** -> observar `2+` iteraciones, barras en `#agent-res-spans`, artefacto PDF descargable con SHA-256 y tarjeta HITL en `#agent-hitl-actions`.
+     1. Clic en **`Geocerca + PDF`** -> observar `2+` iteraciones, barras en `#agent-res-spans`, artefacto PDF descargable con SHA-256 y tarjeta HITL en `#agent-hitl-actions` (indicando el proveedor activo en la traza, por ejemplo `openrouter` o `gemini`).
      2. Clic en **`Aprobar`** sobre la geocerca propuesta -> verificar el nuevo polígono **`[AGENTE TEMP]`** en el mapa Leaflet.
      3. Clic en **`Prompt Injection`** -> verificar badge rojo **`BLOQUEADO IN`** sin ejecutar herramientas.
      4. Clic en **`RAG + ARIMA`** -> verificar citas reales de `01_protocolos_operativos_cuas.md` y pronóstico 14d.
@@ -159,20 +162,23 @@ Todo el renderizado usa exclusivamente `document.createElement()` y `.textConten
 
 ### 7.2 Activación Segura en Servidor Oracle Cloud (`<= 4 GiB RAM / 2 vCPU`)
 
-En el archivo de entorno privado del servidor (por ejemplo `/opt/aeroguard/.env` o el directorio de despliegue configurado, nunca en Git), añade únicamente estas 4 líneas manteniendo `compose.oracle.yml`:
+En el archivo de entorno privado del servidor (por ejemplo `deploy/.env`, nunca en Git), añade la configuración gratuita (`auto`) o tu proveedor preferido manteniendo `compose.oracle.yml`:
 
 ```env
-LLM_PROVIDER=deepseek
-DEEPSEEK_API_KEY=tu_clave_privada_aqui
-DEEPSEEK_BASE_URL=https://api.deepseek.com/v1
-DEEPSEEK_MODEL=deepseek-chat
+LLM_PROVIDER=auto
+OPENROUTER_API_KEY=tu_clave_openrouter_aqui
+OPENROUTER_MODEL=openrouter/free
+GEMINI_API_KEY=tu_clave_gemini_aqui
+GEMINI_MODEL=gemini-3.1-flash-lite
 ```
+
+*(Si más adelante obtienes DeepSeek, basta añadir `DEEPSEEK_API_KEY=...` o cambiar `LLM_PROVIDER=deepseek`.)*
 
 Luego recrea solo el contenedor `backend` (sin levantar contenedores extra ni exceder los 4 GiB RAM):
 
 ```bash
-docker compose --env-file .env -f deploy/compose.yml -f deploy/compose.oracle.yml up -d --build backend
-docker compose --env-file .env -f deploy/compose.yml -f deploy/compose.oracle.yml exec -T backend \
+docker compose --env-file deploy/.env -f deploy/compose.oracle.yml up -d --build backend
+docker compose --env-file deploy/.env -f deploy/compose.oracle.yml exec -T backend \
   env PYTHONPATH=/app python scripts/evaluate_agent.py
 ```
 

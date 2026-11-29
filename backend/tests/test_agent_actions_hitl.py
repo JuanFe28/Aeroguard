@@ -520,3 +520,114 @@ def test_agent_eval_suite_endpoints_and_score(isolated_client: TestClient):
     assert latest.status_code == 200
     assert latest.json()["data"]["total"] == 18
     assert latest.json()["data"]["score_pct"] >= 95.0
+
+
+def test_free_multi_provider_auto_failover_openrouter_and_gemini(isolated_client: TestClient):
+    import json as pyjson
+
+    # Caso A: LLM_PROVIDER="auto" -> OpenRouter falla (503) y hace failover transparente a Gemini
+    auto_calls: list[tuple[str, dict, dict]] = []
+    gem_step = {"n": 0}
+
+    async def fake_post_auto(self, url, json=None, headers=None, **kwargs):  # noqa: A002
+        auto_calls.append((str(url), dict(json or {}), dict(headers or {})))
+        req = httpx.Request("POST", url)
+        if "openrouter.ai" in str(url):
+            return httpx.Response(503, json={"error": {"message": "rate_limit"}}, request=req)
+
+        gem_step["n"] += 1
+        if gem_step["n"] == 1:
+            body = {
+                "choices": [
+                    {
+                        "message": {
+                            "role": "assistant",
+                            "content": "",
+                            "tool_calls": [
+                                {
+                                    "id": "call_gem_1",
+                                    "type": "function",
+                                    "function": {"name": "get_incursion_forecast", "arguments": "{}"},
+                                }
+                            ],
+                        }
+                    }
+                ],
+                "usage": {"total_tokens": 90},
+            }
+        else:
+            final_json = {
+                "summary": "Pronóstico ARIMA evaluado vía Gemini gratuito tras failover automático desde OpenRouter.",
+                "recommended_action": "MONITOREAR",
+                "priority": "NORMAL",
+                "confidence_note": "Respaldado por get_incursion_forecast.",
+                "citations": [],
+            }
+            body = {
+                "choices": [{"message": {"role": "assistant", "content": pyjson.dumps(final_json, ensure_ascii=False)}}],
+                "usage": {"total_tokens": 75},
+            }
+        return httpx.Response(200, json=body, request=req)
+
+    with (
+        patch.object(settings, "LLM_PROVIDER", "auto"),
+        patch.object(settings, "OPENROUTER_API_KEY", "or-test-key"),
+        patch.object(settings, "GEMINI_API_KEY", "gem-test-key"),
+        patch.object(settings, "DEEPSEEK_API_KEY", ""),
+        patch.object(httpx.AsyncClient, "post", new=fake_post_auto),
+    ):
+        res_auto = isolated_client.post(
+            "/api/v1/agent/query",
+            json={"query": "Consulta pronóstico ARIMA con failover gratuito"},
+            headers=OPERATOR_AUTH,
+        )
+
+    assert res_auto.status_code == 200
+    d_auto = res_auto.json()["data"]
+    assert d_auto["status"] == "completed"
+    assert d_auto["provider"] == "gemini"
+    assert "get_incursion_forecast" in d_auto["tools_called"]
+    assert any("openrouter.ai" in u for u, _, _ in auto_calls)
+    gem_first_body = next(b for u, b, _ in auto_calls if "generativelanguage.googleapis.com" in u)
+    assert "tools" in gem_first_body
+    assert "response_format" not in gem_first_body
+
+    # Caso B: LLM_PROVIDER="openrouter" directo envía headers de OpenRouter y usa openrouter/free
+    or_calls: list[tuple[str, dict, dict]] = []
+
+    async def fake_post_or(self, url, json=None, headers=None, **kwargs):  # noqa: A002
+        or_calls.append((str(url), dict(json or {}), dict(headers or {})))
+        req = httpx.Request("POST", url)
+        final_json = {
+            "summary": "Protocolo C-UAS verificado mediante OpenRouter tier gratuito.",
+            "recommended_action": "VERIFICAR_DETECCION",
+            "priority": "MEDIUM",
+            "confidence_note": "Respaldo documental C-UAS.",
+            "citations": [],
+        }
+        return httpx.Response(
+            200,
+            json={"choices": [{"message": {"role": "assistant", "content": pyjson.dumps(final_json, ensure_ascii=False)}}]},
+            request=req,
+        )
+
+    with (
+        patch.object(settings, "LLM_PROVIDER", "openrouter"),
+        patch.object(settings, "OPENROUTER_API_KEY", "or-test-key"),
+        patch.object(httpx.AsyncClient, "post", new=fake_post_or),
+    ):
+        res_or = isolated_client.post(
+            "/api/v1/agent/query",
+            json={"query": "Resume la regla de 120 m en OpenRouter"},
+            headers=ANALYST_AUTH,
+        )
+
+    assert res_or.status_code == 200
+    d_or = res_or.json()["data"]
+    assert d_or["provider"] == "openrouter"
+    assert d_or["status"] == "completed"
+    assert len(or_calls) == 1
+    assert "openrouter.ai" in or_calls[0][0]
+    assert or_calls[0][2].get("X-Title") == "AeroGuard C-UAS"
+    assert "tools" in or_calls[0][1]
+    assert "response_format" not in or_calls[0][1]
