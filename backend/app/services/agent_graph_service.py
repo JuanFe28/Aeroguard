@@ -35,6 +35,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from app.core import database
 from app.core.config import settings
 from app.models.models import AgentAction, AgentMessage, AgentSession
+from app.services.agent_actions_service import get_autonomy_mode
 from app.services.agent_guardrails import evaluate_input_guardrail, evaluate_output_guardrail
 from app.services.agent_llmops import persist_agent_trace, record_agent_metrics
 from app.services.agent_memory_service import (
@@ -87,7 +88,9 @@ class AgentGraphState(TypedDict, total=False):
     guardrail_feedback: str
     tools_called: list[str]
     tool_outputs: dict[str, Any]
+    autonomy_mode: str
     proposed_actions: list[dict[str, Any]]
+    executed_actions: list[dict[str, Any]]
     artifacts: list[dict[str, Any]]
     memory_saved: list[str]
     candidate_output: dict[str, Any]
@@ -168,6 +171,7 @@ async def _node_perceive(state: AgentGraphState, config: RunnableConfig) -> dict
         user_role=state.get("user_role", "analyst"),
     )
     ltm = await recall_site_memories(db, query=state.get("query", ""), limit=5)
+    autonomy_mode = await get_autonomy_mode(db)
 
     ms = _elapsed_ms(t0)
     lat = _accumulate_latency(state.get("node_latencies_ms"), "perceive", ms)
@@ -176,12 +180,16 @@ async def _node_perceive(state: AgentGraphState, config: RunnableConfig) -> dict
         span="perceive",
         status="ok",
         duration_ms=ms,
-        detail=f"hist={len(ctx['history'])}, ltm={len(ltm)}, resumen={'si' if ctx['context_summary'] else 'no'}",
+        detail=(
+            f"hist={len(ctx['history'])}, ltm={len(ltm)}, "
+            f"resumen={'si' if ctx['context_summary'] else 'no'}, modo={autonomy_mode}"
+        ),
     )
     return {
         "memory_history": ctx["history"],
         "context_summary": ctx["context_summary"],
         "long_term_memories": ltm,
+        "autonomy_mode": autonomy_mode,
         "node_latencies_ms": lat,
         "spans": spans,
     }
@@ -299,7 +307,7 @@ def _deterministic_plan_step(state: AgentGraphState) -> tuple[list[dict[str, Any
     zone = state.get("zone") or {"name": "Zona Evaluada", "max_allowed_altitude_m": 120.0}
     proactive = bool(state.get("proactive", False))
 
-    # Iteración 0: recolección de evidencia y herramientas analíticas (lectura)
+    # Iteración 0: recolección de evidencia real en BD y herramientas analíticas (lectura)
     if iteration == 0:
         calls: list[dict[str, Any]] = []
         if "get_operational_snapshot" not in already_called:
@@ -307,6 +315,53 @@ def _deterministic_plan_step(state: AgentGraphState) -> tuple[list[dict[str, Any
 
         if (state.get("long_term_memories") or any(k in q_norm for k in ("memoria", "recuerda", "excepcion", "sitio", "historico"))) and "recall_site_memory" not in already_called:
             calls.append({"id": "det_mem_read", "name": "recall_site_memory", "arguments": {"query": state.get("query", ""), "limit": 5}})
+
+        wants_db_detections = (not telemetry) and any(
+            k in q_norm
+            for k in (
+                "deteccion", "dron", "amenaza", "incidente", "briefing", "turno",
+                "estado", "operativ", "activ", "ave", "pajaro", "falso positivo",
+                "geocerca", "perimetro", "resuelve", "resolver", "descarta",
+                "inspecciona", "analiza", "critica", "vuelo", "intrus",
+            )
+        )
+        if (wants_db_detections or proactive or "detecciones activas" in q_norm) and "list_active_detections" not in already_called:
+            calls.append({"id": "det_list_det", "name": "list_active_detections", "arguments": {"limit": 10}})
+
+        wants_inspect = (not telemetry) and (
+            proactive
+            or any(
+                k in q_norm
+                for k in (
+                    "amenaza", "deteccion", "incidente", "briefing", "turno",
+                    "ave", "pajaro", "falso positivo", "geocerca", "perimetro",
+                    "resuelve", "resolver", "descarta", "inspecciona", "analiza",
+                    "critica", "intrus",
+                )
+            )
+        )
+        if wants_inspect and "inspect_detection_full" not in already_called:
+            calls.append({"id": "det_inspect", "name": "inspect_detection_full", "arguments": {}})
+
+        wants_alerts_read = proactive or any(
+            k in q_norm
+            for k in (
+                "alerta", "briefing", "turno", "estado", "operativ", "incidente",
+                "falso positivo", "ave", "escala", "reconoce", "triaje", "amenaza", "critica",
+            )
+        )
+        if wants_alerts_read and "list_open_alerts" not in already_called:
+            calls.append({"id": "det_list_alerts", "name": "list_open_alerts", "arguments": {"limit": 10}})
+
+        wants_sensors_read = any(
+            k in q_norm
+            for k in (
+                "sensor", "radar", "camara", "acustico", "salud", "degradad",
+                "mantenimiento", "calibracion", "cobertura", "briefing", "turno", "estado", "operativ",
+            )
+        )
+        if wants_sensors_read and "list_sensors_health" not in already_called:
+            calls.append({"id": "det_sensors", "name": "list_sensors_health", "arguments": {}})
 
         if any(k in q_norm for k in ("arima", "pronostico", "pico", "tendencia", "futuro", "dias")):
             calls.append({"id": "det_arima", "name": "get_incursion_forecast", "arguments": {}})
@@ -327,9 +382,34 @@ def _deterministic_plan_step(state: AgentGraphState) -> tuple[list[dict[str, Any
         if calls:
             return calls, None
 
-    # Iteración 1: inspecciona hallazgos del paso 0 y decide acciones reales / HITL
+    # Iteración 1: inspecciona hallazgos del paso 0 y decide acciones reales / HITL o autónomas
     if iteration <= 1:
         action_calls: list[dict[str, Any]] = []
+        insp = tool_outputs.get("inspect_detection_full") or {}
+        det_info = insp.get("detection") if isinstance(insp.get("detection"), dict) else None
+        det_list = tool_outputs.get("list_active_detections") or {}
+        det_rows = det_list.get("detections") if isinstance(det_list.get("detections"), list) else []
+        alert_list = tool_outputs.get("list_open_alerts") or {}
+        alert_rows = alert_list.get("alerts") if isinstance(alert_list.get("alerts"), list) else []
+        sensor_list = tool_outputs.get("list_sensors_health") or {}
+        sensor_rows = sensor_list.get("sensors") if isinstance(sensor_list.get("sensors"), list) else []
+
+        target_det_id = det_info.get("id") if det_info else (det_rows[0]["id"] if det_rows else None)
+        target_alert_id = None
+        if alert_rows:
+            if any(k in q_norm for k in ("falso positivo", "ave")):
+                for a in alert_rows:
+                    t_low = _ascii_lower(f"{a.get('title', '')} {a.get('message', '')} {a.get('notes', '')}")
+                    if "ave" in t_low or "falso positivo" in t_low or "bird" in t_low:
+                        target_alert_id = a.get("id")
+                        break
+            if not target_alert_id and target_det_id:
+                for a in alert_rows:
+                    if a.get("detection_id") == target_det_id:
+                        target_alert_id = a.get("id")
+                        break
+            if not target_alert_id:
+                target_alert_id = alert_rows[0].get("id")
 
         if any(k in q_norm for k in ("recuerda", "guarda en memoria", "guardar en memoria", "memoriza", "anota")) and "save_site_memory" not in already_called:
             key, content, category = _extract_memory_note(state.get("query", ""))
@@ -353,26 +433,54 @@ def _deterministic_plan_step(state: AgentGraphState) -> tuple[list[dict[str, Any
                 }
             )
 
+        wants_create_alert = bool(re.search(r"\b(crea|crear|genera|generar|registra|registrar|emite|emitir)\b.*\balerta\b", q_norm))
+        if wants_create_alert and "create_operational_alert" not in already_called:
+            sev = "critical" if "critica" in q_norm else ("medium" if "media" in q_norm else ("low" if "baja" in q_norm else "high"))
+            title_src = f"Alerta operativa C-UAS ({sev.upper()})"
+            if det_info:
+                title_src = f"Alerta operativa sobre DET-{str(det_info['id'])[:8]} ({sev.upper()})"
+            action_calls.append(
+                {
+                    "id": "det_create_alert",
+                    "name": "create_operational_alert",
+                    "arguments": {
+                        "title": title_src,
+                        "message": state.get("query", "")[:500],
+                        "severity": sev,
+                        "detection_id": target_det_id,
+                        "alert_type": "restricted_zone",
+                    },
+                }
+            )
+
         wants_geofence = (
             "geocerca temporal" in q_norm
             or "perimetro temporal" in q_norm
             or "zona temporal" in q_norm
             or "nueva geocerca" in q_norm
-            or bool(re.search(r"\b(crea|crear|genera|generar|establece|dibuja|arma)\b.*\b(geocerca|perimetro|zona)\b", q_norm))
+            or bool(re.search(r"\b(crea|crear|genera|generar|establece|dibuja|arma|propon)\b.*\b(geocerca|perimetro|zona)\b", q_norm))
         )
-        ml_res = tool_outputs.get("predictive_ml") or {}
+        ml_res = tool_outputs.get("predictive_ml") or insp.get("predictive_ml") or {}
         is_critical_telemetry = bool(ml_res.get("threat_level") in {"HIGH", "CRITICAL"})
         if (wants_geofence or (proactive and is_critical_telemetry)) and "create_temp_geofence" not in already_called:
-            raw_lat = (telemetry or {}).get("latitude")
-            raw_lng = (telemetry or {}).get("longitude")
-            lat = float(raw_lat) if raw_lat is not None else 7.1254
-            lng = float(raw_lng) if raw_lng is not None else -73.1198
+            if telemetry and telemetry.get("latitude") is not None and telemetry.get("longitude") is not None:
+                lat = float(telemetry["latitude"])
+                lng = float(telemetry["longitude"])
+                geo_label = str(telemetry.get("drone_id") or "Incidente").strip()
+            elif det_info and det_info.get("latitude") is not None and det_info.get("longitude") is not None:
+                lat = float(det_info["latitude"])
+                lng = float(det_info["longitude"])
+                geo_label = f"DET-{str(det_info['id'])[:8]}"
+            else:
+                lat = 7.1254
+                lng = -73.1198
+                geo_label = str((telemetry or {}).get("drone_id", "Incidente")).strip()
             action_calls.append(
                 {
                     "id": "det_geo",
                     "name": "create_temp_geofence",
                     "arguments": {
-                        "name": f"Exclusión {(telemetry or {}).get('drone_id', 'Incidente')}".strip(),
+                        "name": f"Exclusión {geo_label}".strip(),
                         "latitude": lat,
                         "longitude": lng,
                         "radius_m": 400.0 if proactive or is_critical_telemetry else 300.0,
@@ -384,40 +492,79 @@ def _deterministic_plan_step(state: AgentGraphState) -> tuple[list[dict[str, Any
             )
 
         if "triage_alert" not in already_called:
-            if any(k in q_norm for k in ("falso positivo", "descarta alerta", "ave")):
-                action_calls.append(
-                    {
-                        "id": "det_triage_bird",
-                        "name": "triage_alert",
-                        "arguments": {
-                            "mode": "mark_false_positive_bird",
-                            "justification": "Análisis agéntico identifica patrón compatible con falso positivo aviar.",
-                        },
-                    }
-                )
+            if any(k in q_norm for k in ("falso positivo", "descarta alerta", "descartar la alerta", "descartar alerta", "ave")):
+                triage_args: dict[str, Any] = {
+                    "mode": "mark_false_positive_bird",
+                    "justification": "Análisis agéntico identifica patrón compatible con falso positivo aviar.",
+                }
+                if target_alert_id:
+                    triage_args["alert_id"] = target_alert_id
+                action_calls.append({"id": "det_triage_bird", "name": "triage_alert", "arguments": triage_args})
             elif "escala" in q_norm and "alerta" in q_norm:
-                action_calls.append(
-                    {
-                        "id": "det_triage_esc",
-                        "name": "triage_alert",
-                        "arguments": {
-                            "mode": "escalate",
-                            "severity": "critical",
-                            "justification": "Escalamiento solicitado según severidad cinemática detectada.",
-                        },
-                    }
-                )
-            elif any(k in q_norm for k in ("reconoce", "ack", "asigna")):
-                action_calls.append(
-                    {
-                        "id": "det_triage_ack",
-                        "name": "triage_alert",
-                        "arguments": {
-                            "mode": "acknowledge",
-                            "justification": "Alerta reconocida y asignada por el operador vía agente.",
-                        },
-                    }
-                )
+                esc_args: dict[str, Any] = {
+                    "mode": "escalate",
+                    "severity": "critical",
+                    "justification": "Escalamiento solicitado según severidad cinemática detectada.",
+                }
+                if target_alert_id:
+                    esc_args["alert_id"] = target_alert_id
+                action_calls.append({"id": "det_triage_esc", "name": "triage_alert", "arguments": esc_args})
+            elif any(k in q_norm for k in ("reconoce", "ack", "asigna")) and "alerta" in q_norm:
+                ack_args: dict[str, Any] = {
+                    "mode": "acknowledge",
+                    "justification": "Alerta reconocida y asignada por el operador vía agente.",
+                }
+                if target_alert_id:
+                    ack_args["alert_id"] = target_alert_id
+                action_calls.append({"id": "det_triage_ack", "name": "triage_alert", "arguments": ack_args})
+
+        wants_resolve_det = bool(
+            re.search(
+                r"\b(resuelve|resolver|cierra|cerrar|archiva|archivar|marca(?:r)?\s+como\s+resuelt[oa]|descarta|descartar)\b.*\bdeteccion",
+                q_norm,
+            )
+        )
+        if wants_resolve_det and "resolve_detection" not in already_called:
+            res_mode = "discarded" if ("descarta" in q_norm or "falso positivo" in q_norm or "ave" in q_norm) else "resolved"
+            res_args: dict[str, Any] = {
+                "resolution": res_mode,
+                "justification": "Cierre operativo de detección ejecutado bajo protocolo C-UAS.",
+            }
+            if target_det_id:
+                res_args["detection_id"] = target_det_id
+            action_calls.append({"id": "det_resolve", "name": "resolve_detection", "arguments": res_args})
+
+        wants_sensor_update = bool(
+            re.search(
+                r"\b(cambia|cambiar|actualiza|actualizar|pon|poner|pasa|pasar|reactiva|reactivar)\b.*\bsensor\b"
+                r"|\bsensor\b.*\b(a\s+mantenimiento|a\s+calibracion|a\s+inactivo|a\s+activo|en\s+mantenimiento|en\s+calibracion)\b",
+                q_norm,
+            )
+        )
+        if wants_sensor_update and "update_sensor_status" not in already_called:
+            if "mantenimiento" in q_norm:
+                tgt_st = "maintenance"
+            elif "calibr" in q_norm:
+                tgt_st = "calibrating"
+            elif "inactiv" in q_norm:
+                tgt_st = "inactive"
+            else:
+                tgt_st = "active"
+            chosen_sensor = None
+            for s in sensor_rows:
+                if s.get("name") and s["name"].lower() in q_norm:
+                    chosen_sensor = s["id"]
+                    break
+            if not chosen_sensor and sensor_rows:
+                degraded_s = [s for s in sensor_rows if s.get("status") != "active"]
+                chosen_sensor = (degraded_s[0]["id"] if degraded_s and tgt_st == "active" else sensor_rows[0]["id"])
+            sensor_args: dict[str, Any] = {
+                "status": tgt_st,
+                "justification": f"Cambio de estado operativo a '{tgt_st}' solicitado vía agente.",
+            }
+            if chosen_sensor:
+                sensor_args["sensor_id"] = chosen_sensor
+            action_calls.append({"id": "det_sensor_upd", "name": "update_sensor_status", "arguments": sensor_args})
 
         wants_soar = bool(state.get("dispatch_event")) or any(k in q_norm for k in ("soar", "rabbitmq", "n8n", "despacha"))
         if wants_soar and "dispatch_soar_event" not in already_called:
@@ -448,8 +595,13 @@ def _build_deterministic_summary(state: AgentGraphState) -> dict[str, Any]:
     ml = tools.get("predictive_ml")
     fc = tools.get("arima_forecast")
     snap = tools.get("operational_snapshot") or {}
+    det_list = tools.get("list_active_detections") or {}
+    alert_list = tools.get("list_open_alerts") or {}
+    sensor_list = tools.get("list_sensors_health") or {}
+    insp = tools.get("inspect_detection_full") or {}
     ltm = state.get("long_term_memories") or []
     proposed = list(state.get("proposed_actions") or [])
+    executed = list(state.get("executed_actions") or [])
     artifacts = list(state.get("artifacts") or [])
     mem_saved = list(state.get("memory_saved") or [])
 
@@ -471,6 +623,24 @@ def _build_deterministic_summary(state: AgentGraphState) -> dict[str, Any]:
         if ml["threat_level"] == "CRITICAL" and priority in {"NORMAL", "MEDIUM"}:
             priority = "CRITICAL" if state.get("proactive") else "HIGH"
 
+    if insp.get("found") and isinstance(insp.get("detection"), dict):
+        d = insp["detection"]
+        nz = insp.get("nearest_zone") or {}
+        im_ml = insp.get("predictive_ml") or {}
+        im_goal = insp.get("goal_decision") or {}
+        if not goal and im_goal:
+            action = str(im_goal.get("action", action))
+            raw_p = str(im_goal.get("priority", priority))
+            priority = "MEDIUM" if raw_p == "REVIEW" else raw_p
+        if im_ml.get("threat_level") in {"HIGH", "CRITICAL"} and priority in {"NORMAL", "MEDIUM"}:
+            priority = "CRITICAL" if (state.get("proactive") or im_ml.get("threat_level") == "CRITICAL") else "HIGH"
+        parts.append(
+            f"Inspección BD real (DET-{str(d.get('id', ''))[:8]}): altitud {d.get('altitude_m')} m, "
+            f"velocidad {d.get('speed_ms')} m/s ({d.get('speed_kmh')} km/h), amenaza={d.get('threat_level')}, "
+            f"zona más cercana '{nz.get('name', 'N/D')}' a {nz.get('distance_m', 'N/D')} m"
+            + (f", RF RiskScore={im_ml.get('risk_score')}/100." if im_ml.get("risk_score") is not None else ".")
+        )
+
     if fc and fc.get("peak_forecast_14d"):
         pk = fc["peak_forecast_14d"]
         parts.append(
@@ -482,6 +652,35 @@ def _build_deterministic_summary(state: AgentGraphState) -> dict[str, Any]:
             f"Estado operativo: {snap.get('active_zones_count', 'N/D')} zonas activas, "
             f"{snap.get('active_sensors_count', 'N/D')} sensores activos y {snap.get('open_alerts_count', 'N/D')} alertas abiertas."
         )
+
+    if det_list.get("ok"):
+        dcnt = int(det_list.get("count", 0))
+        if dcnt == 0 and not insp.get("found") and not state.get("telemetry"):
+            parts.append("Base de datos limpia: 0 detecciones activas registradas en PostgreSQL (sin datos inventados).")
+        elif dcnt > 0:
+            top_d = (det_list.get("detections") or [{}])[0]
+            parts.append(
+                f"Detecciones activas en BD: {dcnt} (más reciente: DET-{str(top_d.get('id', ''))[:8]} "
+                f"[{top_d.get('threat_level', 'N/D')}])."
+            )
+
+    if alert_list.get("ok"):
+        acnt = int(alert_list.get("count", 0))
+        if acnt == 0 and not state.get("telemetry"):
+            parts.append("0 alertas abiertas pendientes.")
+        elif acnt > 0:
+            top_a = (alert_list.get("alerts") or [{}])[0]
+            parts.append(f"Alertas abiertas en BD: {acnt} (principal: '{top_a.get('title', 'Sin título')}').")
+
+    if sensor_list.get("ok"):
+        scnt = int(sensor_list.get("count", 0))
+        degraded = sensor_list.get("degraded_sensors") or []
+        if degraded:
+            parts.append(f"Salud de sensores ({scnt} totales): degradados/no activos -> {', '.join(degraded)}.")
+            if priority == "NORMAL":
+                priority = "MEDIUM"
+        elif scnt > 0:
+            parts.append(f"Salud de sensores: {scnt}/{scnt} sensores en estado activo.")
 
     if ltm:
         parts.append(f"Memoria de largo plazo aplicada ({ltm[0]['key']}): {ltm[0]['content'][:140]}")
@@ -498,6 +697,14 @@ def _build_deterministic_summary(state: AgentGraphState) -> dict[str, Any]:
         )
         if action == "MONITOREAR":
             action = "REPORTE_FORENSE_LISTO"
+
+    if executed:
+        exec_names = [str(e.get("action_type")) for e in executed]
+        parts.append(f"Acción(es) ejecutada(s) en PostgreSQL ({state.get('autonomy_mode', 'supervised')}): {', '.join(exec_names)}.")
+        if action == "MONITOREAR":
+            action = "ACCION_OPERATIVA_EJECUTADA"
+        if priority == "NORMAL":
+            priority = "HIGH"
 
     if proposed:
         prop_names = [str(p.get("action_type")) for p in proposed]
@@ -642,8 +849,14 @@ def _parse_json_or_wrap(raw_text: str, state: AgentGraphState) -> dict[str, Any]
 def _build_initial_llm_messages(state: AgentGraphState) -> list[dict[str, Any]]:
     system_prompt = (
         "Eres el Agente Táctico Defensivo de AeroGuard C-UAS. "
-        "Puedes invocar herramientas reales para consultar BD, ML, ARIMA, memoria de largo plazo, RAG y ejecutar acciones "
-        "(triaje, geocerca temporal HITL, reporte forense PDF/Excel o despacho SOAR HITL). "
+        "Dispones de 18 herramientas reales sobre PostgreSQL/PostGIS, ML, ARIMA, memoria de largo plazo, RAG y acciones operativas: "
+        "consulta siempre datos reales con list_active_detections, list_open_alerts, list_sensors_health e inspect_detection_full "
+        "antes de emitir un diagnóstico o actuar. "
+        "REGLA ANTI-ALUCINACIÓN ESTRICTA: NUNCA inventes detecciones, coordenadas, telemetría, IDs ni alertas; si la BD tiene 0 "
+        "registros activos, infórmalo explícitamente sin fabricar cifras. "
+        "Según el modo de autonomía activo (`supervised` = HITL obligatorio para acciones de alto impacto; `autonomous` = ejecución automática "
+        "auditada manteniendo RBAC), puedes ejecutar triaje de alertas, crear alertas operativas, proponer/crear geocercas temporales, "
+        "resolver detecciones, actualizar estado de sensores, generar reportes forenses PDF/Excel o despachar SOAR. "
         "Usa únicamente hechos observados en herramientas y citas RAG. Prohibido recomendar jamming, inhibición RF o derribo. "
         "Cuando termines de llamar herramientas, responde en JSON con las claves: "
         "summary, recommended_action, priority (NORMAL|MEDIUM|HIGH|CRITICAL|INDETERMINATE), confidence_note, citations."
@@ -651,6 +864,7 @@ def _build_initial_llm_messages(state: AgentGraphState) -> list[dict[str, Any]]:
     user_context = {
         "query": state["query"],
         "proactive": bool(state.get("proactive", False)),
+        "autonomy_mode": state.get("autonomy_mode", "supervised"),
         "context_summary": state.get("context_summary"),
         "recent_history": state.get("memory_history") or [],
         "long_term_memories": state.get("long_term_memories") or [],
@@ -854,6 +1068,7 @@ async def _node_execute_tools(state: AgentGraphState, config: RunnableConfig) ->
     tools_called = list(state.get("tools_called") or [])
     tool_outputs = dict(state.get("tool_outputs") or {})
     proposed_actions = list(state.get("proposed_actions") or [])
+    executed_actions = list(state.get("executed_actions") or [])
     artifacts = list(state.get("artifacts") or [])
     memory_saved = list(state.get("memory_saved") or [])
     llm_messages = list(state.get("llm_messages") or [])
@@ -865,6 +1080,14 @@ async def _node_execute_tools(state: AgentGraphState, config: RunnableConfig) ->
         "evaluate_goal_agent": "goal_decision",
         "predict_telemetry_ml": "predictive_ml",
         "dispatch_soar_event": "soar_dispatch",
+    }
+    write_action_tools = {
+        "triage_alert",
+        "create_temp_geofence",
+        "dispatch_soar_event",
+        "create_operational_alert",
+        "resolve_detection",
+        "update_sensor_status",
     }
 
     for call in pending:
@@ -891,6 +1114,19 @@ async def _node_execute_tools(state: AgentGraphState, config: RunnableConfig) ->
 
         if res.get("proposed") and isinstance(res.get("action"), dict):
             proposed_actions.append(res["action"])
+        elif name in write_action_tools and res.get("executed"):
+            if isinstance(res.get("action"), dict):
+                executed_actions.append(res["action"])
+            else:
+                executed_actions.append(
+                    {
+                        "action_type": name,
+                        "status": "executed",
+                        "decided_by": state.get("username"),
+                        "result": res,
+                    }
+                )
+
         if name == "generate_forensic_report" and res.get("executed"):
             artifacts.append(
                 {
@@ -905,12 +1141,23 @@ async def _node_execute_tools(state: AgentGraphState, config: RunnableConfig) ->
         if name == "save_site_memory" and res.get("saved") and isinstance(res.get("memory"), dict):
             memory_saved.append(str(res["memory"].get("key")))
 
+        if res.get("proposed"):
+            span_detail = "HITL pendiente"
+        elif res.get("executed") and res.get("autonomous"):
+            span_detail = "ejecutado autónomo"
+        elif res.get("executed"):
+            span_detail = "ejecutado"
+        elif res.get("ok"):
+            span_detail = "ok"
+        else:
+            span_detail = str(res.get("error") or res.get("reason") or "")[:80]
+
         spans = _append_span(
             spans,
             span=f"tool:{name}",
             status="ok" if res.get("ok") else "denied",
             duration_ms=tool_ms,
-            detail="HITL pendiente" if res.get("proposed") else ("ok" if res.get("ok") else str(res.get("error", ""))[:80]),
+            detail=span_detail,
         )
 
         llm_messages.append(
@@ -928,6 +1175,7 @@ async def _node_execute_tools(state: AgentGraphState, config: RunnableConfig) ->
         "tools_called": tools_called,
         "tool_outputs": tool_outputs,
         "proposed_actions": proposed_actions,
+        "executed_actions": executed_actions,
         "artifacts": artifacts,
         "memory_saved": memory_saved,
         "llm_messages": llm_messages,
@@ -1187,7 +1435,9 @@ class AgentGraphService:
             "guardrail_feedback": "",
             "tools_called": [],
             "tool_outputs": {},
+            "autonomy_mode": "supervised",
             "proposed_actions": [],
+            "executed_actions": [],
             "artifacts": [],
             "memory_saved": [],
             "node_latencies_ms": {},
@@ -1210,6 +1460,7 @@ class AgentGraphService:
             "provider": final_state.get("provider"),
             "vector_backend": final_state.get("vector_backend") or agent_rag_service.status()["vector_backend"],
             "proactive": bool(final_state.get("proactive", False)),
+            "autonomy_mode": final_state.get("autonomy_mode", "supervised"),
             "iterations": int(final_state.get("iteration", 0)),
             "retries": int(final_state.get("guardrail_retries", 0)),
             "output": final_state.get("final_output"),
@@ -1224,6 +1475,7 @@ class AgentGraphService:
             "tools_called": final_state.get("tools_called") or [],
             "tool_outputs": final_state.get("tool_outputs") or {},
             "proposed_actions": final_state.get("proposed_actions") or [],
+            "executed_actions": final_state.get("executed_actions") or [],
             "artifacts": final_state.get("artifacts") or [],
             "memory_saved": final_state.get("memory_saved") or [],
             "memory_context": {
@@ -1263,9 +1515,14 @@ async def run_proactive_critical_response(incident_context: Mapping[str, Any]) -
             "flight_pattern": "Directo",
         }
         zone = incident_context.get("zone") or {"name": "Zona Crítica Vigilada", "max_allowed_altitude_m": 120.0}
+        detection_id = incident_context.get("detection_id")
+        alert_id = incident_context.get("alert_id")
+        ref_parts = [p for p in (f"detection_id={detection_id}" if detection_id else "", f"alert_id={alert_id}" if alert_id else "") if p]
+        ref_note = f" [{', '.join(ref_parts)}]" if ref_parts else ""
         query = (
-            f"Respuesta proactiva ante {source_kind} CRITICAL ({drone_id}): "
-            "evalúa riesgo, consulta protocolo C-UAS y deja pre-armada una geocerca temporal para aprobación del operador."
+            f"Respuesta proactiva ante {source_kind} CRITICAL ({drone_id}){ref_note}: "
+            "evalúa riesgo real, consulta protocolo C-UAS y deja pre-armada o ejecutada (según modo) "
+            "una geocerca temporal de contención."
         )
 
         async with database.AsyncSessionLocal() as db:
@@ -1290,10 +1547,14 @@ async def run_proactive_critical_response(incident_context: Mapping[str, Any]) -
                 {
                     "source": source_kind,
                     "drone_id": drone_id,
+                    "detection_id": detection_id,
+                    "alert_id": alert_id,
+                    "autonomy_mode": result.get("autonomy_mode", "supervised"),
                     "trace_id": result.get("trace_id"),
                     "session_id": result.get("session_id"),
                     "output": result.get("output"),
                     "proposed_actions": result.get("proposed_actions") or [],
+                    "executed_actions": result.get("executed_actions") or [],
                     "spans": (result.get("telemetry_trace") or {}).get("spans") or [],
                 },
             )

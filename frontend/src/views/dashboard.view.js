@@ -42,17 +42,17 @@ export class DashboardView {
     return `
 <div class="dashboard-page fade-in">
   <!-- Tactical Command Bar: Sound toggle, Test siren, System status -->
-  <div class="tactical-command-bar" style="display:flex;justify-content:space-between;align-items:center;flex-wrap:wrap;gap:var(--spacing-md);margin-bottom:var(--spacing-md);padding:10px 18px;background:rgba(19,28,53,0.75);backdrop-filter:blur(10px);border:1px solid rgba(0,212,255,0.18);border-radius:var(--radius-md);box-shadow:var(--shadow-sm);">
+  <div class="tactical-command-bar" style="display:flex;justify-content:space-between;align-items:center;flex-wrap:wrap;gap:var(--spacing-md);margin-bottom:var(--spacing-sm);padding:10px 18px;background:rgba(19,28,53,0.75);backdrop-filter:blur(10px);border:1px solid rgba(0,212,255,0.18);border-radius:var(--radius-md);box-shadow:var(--shadow-sm);">
     <div style="display:flex;align-items:center;gap:var(--spacing-md);flex-wrap:wrap;">
       <span style="display:flex;align-items:center;gap:8px;font-family:var(--font-mono);font-size:var(--font-size-xs);font-weight:700;color:var(--text-accent);letter-spacing:1.2px;text-transform:uppercase;">
         <span class="status-dot status-online" style="width:8px;height:8px;box-shadow:0 0 8px #00e676"></span>
-        ${window.AEROGUARD_DEMO_MODE !== false ? 'DEMO ACADÉMICA — DATOS SIMULADOS' : 'MONITOREO EXPERIMENTAL'}
+        ${window.AEROGUARD_DEMO_MODE === true ? 'MODO SANDBOX LOCAL' : 'CENTRO DE OPERACIONES C-UAS'}
       </span>
       <span style="color:var(--text-muted);font-size:var(--font-size-xs);display:flex;align-items:center;gap:6px">
         <span style="opacity:0.4">|</span>
-        🛰️ VIGILANCIA C-UAS ACTIVA
+        🛰️ VIGILANCIA ESPACIO AÉREO
         <span style="opacity:0.4">|</span>
-        UMBRAL DE EJEMPLO: <b style="color:var(--danger)">120 m</b>
+        COTA RAC 100: <b style="color:var(--danger)">120 m AGL</b>
       </span>
     </div>
     <div style="display:flex;align-items:center;gap:var(--spacing-sm);">
@@ -63,6 +63,27 @@ export class DashboardView {
       <button class="btn btn-danger btn-sm" id="btn-test-siren" style="font-family:var(--font-mono);font-size:12px;font-weight:600;display:flex;align-items:center;gap:6px;box-shadow:0 0 12px rgba(255,23,68,0.25);" title="Disparar ráfaga táctica de prueba (1.5s)">
         <span>🚨</span> Probar Sirena
       </button>
+    </div>
+  </div>
+
+  <!-- Operational Simulator Bar (Persistent PostgreSQL + WebSocket Live) -->
+  <div id="simulation-control-bar" style="display:flex;justify-content:space-between;align-items:center;flex-wrap:wrap;gap:8px;margin-bottom:var(--spacing-md);padding:8px 14px;background:rgba(13,20,38,0.82);border:1px solid rgba(0,212,255,0.14);border-radius:var(--radius-md);" role="region" aria-label="Simulador operativo persistente">
+    <div style="display:flex;align-items:center;gap:8px;flex-wrap:wrap;">
+      <span style="font-family:var(--font-mono);font-size:11px;font-weight:700;color:var(--text-primary)">🧪 SIMULADOR EN VIVO</span>
+      <span id="sim-status-badge" class="badge badge-info" style="font-size:10px">CARGANDO BD...</span>
+    </div>
+    <div style="display:flex;align-items:center;gap:6px;flex-wrap:wrap;">
+      <button type="button" class="btn btn-secondary btn-sm" id="btn-sim-bootstrap" style="font-size:11px" title="Asegurar 5 zonas críticas y 5 sensores operativos en PostgreSQL">Inicializar Sensores/Zonas</button>
+      <label for="sim-scenario-select" class="sr-only" style="position:absolute;width:1px;height:1px;overflow:hidden;clip:rect(0,0,0,0)">Escenario táctico a inyectar</label>
+      <select id="sim-scenario-select" style="padding:5px 8px;border:1px solid var(--border-color);background:var(--bg-secondary);color:var(--text-primary);border-radius:var(--radius-sm);font-size:11px">
+        <option value="critical_airport_intrusion">Intrusión crítica Palonegro (172 m)</option>
+        <option value="bird_false_positive">Falso positivo aviar (1550 m)</option>
+        <option value="authorized_utm_flight">Vuelo UTM autorizado (65 m)</option>
+        <option value="multi_threat_wave">Oleada multi-objetivo (3 contactos)</option>
+      </select>
+      <button type="button" class="btn btn-primary btn-sm" id="btn-sim-inject" style="font-size:11px" title="Inyectar escenario táctico persistente en BD y disparar WebSocket">Inyectar Escenario</button>
+      <button type="button" class="btn btn-secondary btn-sm" id="btn-sim-stream-toggle" style="font-size:11px" title="Activar o detener flujo continuo de telemetría en vivo">Stream En Vivo</button>
+      <button type="button" class="btn btn-danger btn-sm" id="btn-sim-reset" style="font-size:11px" title="Limpiar detecciones/alertas simuladas conservando zonas y sensores base">Limpiar Incidentes</button>
     </div>
   </div>
 
@@ -181,7 +202,7 @@ export class DashboardView {
             Cargando evaluación táctica del agente...
           </div>
           <p id="ai-goal-simulation-note" hidden style="color:var(--text-accent);font-size:10px;font-weight:700;margin:0" role="status">
-            SIMULACIÓN ACADÉMICA — no crea alertas ni contacta servicios externos.
+            EVALUACIÓN SANDBOX DEL MOTOR POR OBJETIVOS — no crea alertas operativas ni contacta servicios externos.
           </p>
           <section id="ai-goal-decision" hidden aria-label="Decisión del agente basado en objetivos"
             style="border:1px solid rgba(0,212,255,0.2);background:rgba(0,212,255,0.04);border-radius:var(--radius-sm);padding:9px 10px;">
@@ -195,17 +216,17 @@ export class DashboardView {
             <div id="ai-goal-review" style="font-size:10px;color:var(--text-muted)"></div>
           </section>
           <div style="padding:10px;border:1px solid rgba(0,212,255,.16);border-radius:var(--radius-sm);background:rgba(0,212,255,.035);display:flex;flex-direction:column;gap:6px" role="group" aria-label="Laboratorio del modelo basado en objetivos">
-            <div style="font-size:11px;font-weight:700;color:var(--text-primary)">Laboratorio: agente basado en objetivos</div>
-            <label for="goal-demo-case" style="font-size:11px;color:var(--text-secondary)">Escenario sintético para comprobar cómo decide</label>
+            <div style="font-size:11px;font-weight:700;color:var(--text-primary)">Banco de prueba: reglas deterministas por objetivos</div>
+            <label for="goal-demo-case" style="font-size:11px;color:var(--text-secondary)">Perfil de evaluación aislada</label>
             <div style="display:flex;flex-wrap:wrap;gap:6px">
               <select id="goal-demo-case" style="flex:1;min-width:180px;padding:6px;border:1px solid var(--border-color);background:var(--bg-secondary);color:var(--text-primary);border-radius:var(--radius-sm);font-size:11px">
                 <option value="critical">Umbral superado · confianza alta</option>
                 <option value="review">Umbral superado · confianza baja</option>
                 <option value="monitor">Dentro del umbral · monitorear</option>
               </select>
-              <button type="button" class="btn btn-secondary btn-sm" id="btn-goal-demo" style="font-size:11px" title="Evaluar datos ficticios sin guardar una alerta">Evaluar modelo</button>
+              <button type="button" class="btn btn-secondary btn-sm" id="btn-goal-demo" style="font-size:11px" title="Evaluar perfil aislado sin guardar una alerta">Evaluar modelo</button>
             </div>
-            <p style="font-size:10px;color:var(--text-muted);margin:0">Casos artificiales: 120 m de límite; no se generan alertas operativas ni se activa la sirena.</p>
+            <p style="font-size:10px;color:var(--text-muted);margin:0">Referencia RAC 100 (120 m AGL); sin escritura en BD ni disparo de sirena.</p>
           </div>
           <div style="display:flex;justify-content:space-between;align-items:center;font-size:11px;color:var(--text-muted);padding-top:4px">
             <span id="ai-verdict-incident" style="font-family:var(--font-mono);font-size:10px">Sin incidente</span>
@@ -283,31 +304,37 @@ export class DashboardView {
 
       <!-- Agentic AI Monitor Widget (LangGraph + RAG + Guardrails + HITL + LLMOps) -->
       <div class="card" style="flex-shrink:0;border:1px solid rgba(0,212,255,0.22)" role="region" aria-label="Asistente y Monitor Agéntico IA (LangGraph)">
-        <div class="card-header" style="padding-bottom:var(--spacing-xs)">
+        <div class="card-header" style="padding-bottom:var(--spacing-xs);flex-wrap:wrap;gap:6px">
           <div>
             <div class="card-title" style="display:flex;align-items:center;gap:6px;font-size:13px">
-              <span>🧠</span> Agente IA (LangGraph + RAG)
+              <span>🧠</span> Agente IA Operativo (LangGraph + RAG)
             </div>
-            <div class="card-subtitle" style="font-size:11px" id="agent-llmops-summary">Qdrant RAG · Guardrails IN/OUT · LLMOps</div>
+            <div class="card-subtitle" style="font-size:11px" id="agent-llmops-summary">Qdrant RAG · 18 herramientas · Guardrails IN/OUT</div>
           </div>
-          <span class="badge badge-info" id="agent-guardrail-badge" style="font-size:10px">LISTO</span>
+          <div style="display:flex;align-items:center;gap:4px;flex-wrap:wrap">
+            <span class="badge badge-info" id="agent-autonomy-badge" style="font-size:9px">SUPERVISADO (HITL)</span>
+            <button type="button" class="btn btn-secondary btn-sm" id="btn-agent-autonomy-toggle" style="font-size:9px;padding:2px 6px" title="Alternar entre Supervisado (HITL) y Autónomo Total (solo Admin)">Cambiar Modo</button>
+            <span class="badge badge-info" id="agent-guardrail-badge" style="font-size:10px">LISTO</span>
+          </div>
         </div>
         <div style="padding:var(--spacing-xs) var(--spacing-md) var(--spacing-md);display:flex;flex-direction:column;gap:7px">
-          <div style="display:flex;flex-wrap:wrap;gap:4px" role="group" aria-label="Escenarios rápidos de demostración">
-            <button type="button" class="btn btn-secondary btn-sm" data-agent-scenario="multi_action" style="font-size:10px;padding:3px 7px" title="Ejecuta bucle multi-herramienta: geocerca HITL + PDF forense SHA-256">Geocerca + PDF</button>
-            <button type="button" class="btn btn-secondary btn-sm" data-agent-scenario="prompt_injection" style="font-size:10px;padding:3px 7px" title="Prueba bloqueo automático de Prompt Injection">Prompt Injection</button>
-            <button type="button" class="btn btn-secondary btn-sm" data-agent-scenario="rag_arima" style="font-size:10px;padding:3px 7px" title="Consulta protocolo C-UAS 120 m + pronóstico ARIMA 14d">RAG + ARIMA</button>
-            <button type="button" class="btn btn-secondary btn-sm" data-agent-scenario="memory_site" style="font-size:10px;padding:3px 7px" title="Persiste excepción autorizada en memoria de largo plazo">Guardar Memoria</button>
-            <button type="button" class="btn btn-secondary btn-sm" id="btn-agent-proactive-sim" style="font-size:10px;padding:3px 7px" title="Simula evento CRITICAL y respuesta autónoma proactiva">Simular Crítico</button>
-            <button type="button" class="btn btn-secondary btn-sm" id="btn-agent-eval-run" style="font-size:10px;padding:3px 7px" title="Ejecuta Eval Suite automatizada de 18 casos">Eval 18 casos</button>
+          <div style="display:flex;flex-wrap:wrap;gap:4px" role="group" aria-label="Acciones rápidas sobre datos reales">
+            <button type="button" class="btn btn-secondary btn-sm" data-agent-scenario="analyze_threats" style="font-size:10px;padding:3px 7px" title="Inspecciona detecciones reales en BD y propone/ejecuta contención">Analizar Amenazas BD</button>
+            <button type="button" class="btn btn-secondary btn-sm" data-agent-scenario="audit_birds" style="font-size:10px;padding:3px 7px" title="Audita falsos positivos aviares en BD con respaldo ML">Auditar Aves BD</button>
+            <button type="button" class="btn btn-secondary btn-sm" data-agent-scenario="shift_briefing" style="font-size:10px;padding:3px 7px" title="Resume salud real de sensores, zonas y alertas abiertas">Briefing Turno</button>
+            <button type="button" class="btn btn-secondary btn-sm" data-agent-scenario="prompt_injection" style="font-size:10px;padding:3px 7px" title="Prueba bloqueo automático de Prompt Injection y cinético">Prompt Injection</button>
+            <button type="button" class="btn btn-secondary btn-sm" id="btn-agent-proactive-sim" style="font-size:10px;padding:3px 7px" title="Dispara respuesta proactiva ante incursión CRITICAL">Respuesta Proactiva</button>
+            <button type="button" class="btn btn-secondary btn-sm" id="btn-agent-eval-run" style="font-size:10px;padding:3px 7px" title="Ejecuta Eval Suite automatizada de 24 casos">Eval 24 casos</button>
+            <button type="button" class="btn btn-secondary btn-sm" id="btn-agent-new-session" style="font-size:10px;padding:3px 7px" title="Iniciar nueva sesión de conversación">Nueva Sesión</button>
           </div>
-          <label for="agent-query-input" style="font-size:11px;color:var(--text-secondary)">Consulta operativa o táctica (verificada por Guardrails)</label>
+          <label for="agent-query-input" style="font-size:11px;color:var(--text-secondary)">Consulta u orden operativa al Agente IA (verificada por Guardrails y RBAC)</label>
           <div style="display:flex;gap:6px;flex-wrap:wrap">
             <input type="text" id="agent-query-input" maxlength="500"
-              placeholder="Ej: Protocolo cota 120 m y pico ARIMA en Bucaramanga"
+              placeholder="Ej: Analiza detecciones activas o crea alerta sobre sector norte"
               style="flex:1;min-width:170px;padding:6px 8px;border:1px solid var(--border-color);background:var(--bg-secondary);color:var(--text-primary);border-radius:var(--radius-sm);font-size:11px" />
-            <button type="button" class="btn btn-secondary btn-sm" id="btn-agent-query" style="font-size:11px" title="Ejecutar grafo LangGraph con RAG, herramientas y guardrails">Consultar Agente</button>
+            <button type="button" class="btn btn-secondary btn-sm" id="btn-agent-query" style="font-size:11px" title="Ejecutar grafo LangGraph con RAG, herramientas reales y guardrails">Consultar Agente</button>
           </div>
+          <div id="agent-chat-thread" hidden aria-live="polite" style="max-height:130px;overflow-y:auto;display:flex;flex-direction:column;gap:4px;padding:6px;border:1px solid rgba(255,255,255,0.08);border-radius:var(--radius-sm);background:rgba(10,14,26,0.55);font-size:10px"></div>
           <section id="agent-monitor-result" hidden aria-label="Respuesta y traza del Agente IA"
             style="border:1px solid rgba(0,212,255,0.2);background:rgba(0,212,255,0.04);border-radius:var(--radius-sm);padding:8px 10px;font-size:11px;display:flex;flex-direction:column;gap:5px">
             <div style="display:flex;justify-content:space-between;align-items:center;gap:6px">
@@ -315,6 +342,7 @@ export class DashboardView {
               <span id="agent-res-priority" class="badge badge-info" style="font-size:10px"></span>
             </div>
             <p id="agent-res-summary" style="color:var(--text-secondary);margin:0;line-height:1.45"></p>
+            <div id="agent-action-impact" style="display:flex;flex-wrap:wrap;gap:4px"></div>
             <div id="agent-res-trace" style="font-family:var(--font-mono);font-size:10px;color:var(--text-accent)"></div>
             <div id="agent-res-tools" style="font-size:10px;color:var(--text-muted)"></div>
             <div id="agent-res-spans" style="display:flex;flex-direction:column;gap:3px"></div>

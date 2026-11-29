@@ -28,9 +28,15 @@ from app.models.models import (
     Alert,
     AlertSeverity,
     AlertStatus,
+    AlertType,
+    Detection,
+    DetectionStatus,
     ReportFormat,
     ReportType,
     RestrictedZone,
+    Sensor,
+    SensorStatus,
+    SystemConfig,
     ThreatLevel,
     User,
 )
@@ -40,11 +46,16 @@ from app.services.geospatial_service import geospatial_service
 
 logger = structlog.get_logger(__name__)
 
+AUTONOMY_CONFIG_KEY = "agent_autonomy_mode"
+
 ACTION_PERMISSIONS: dict[str, str] = {
     "triage_alert": "alerts:write",
     "create_temp_geofence": "zones:write",
     "generate_forensic_report": "reports:write",
     "dispatch_soar_event": "alerts:write",
+    "create_operational_alert": "alerts:write",
+    "resolve_detection": "detections:write",
+    "update_sensor_status": "sensors:write",
 }
 
 
@@ -417,6 +428,419 @@ async def execute_dispatch_soar_event(
     return out
 
 
+async def _safe_broadcast_channel(channel: str, payload: dict[str, Any]) -> None:
+    try:
+        from app.api.v1.endpoints.websocket import (
+            broadcast_agent_event,
+            broadcast_alert,
+            broadcast_detection,
+            broadcast_sensor_update,
+        )
+
+        if channel == "alert":
+            await broadcast_alert(payload)
+        elif channel == "detection":
+            await broadcast_detection(payload)
+        elif channel == "sensor":
+            await broadcast_sensor_update(payload)
+        else:
+            await broadcast_agent_event(channel, payload)
+    except Exception as exc:
+        logger.debug("Broadcast WS omitido", channel=channel, error=str(exc))
+
+
+async def get_autonomy_mode(db: Optional[AsyncSession]) -> str:
+    """Retorna el modo de autonomía persistido (`supervised` por defecto o `autonomous`)."""
+    if db is None:
+        return "supervised"
+    row = (
+        await db.execute(select(SystemConfig).where(SystemConfig.key == AUTONOMY_CONFIG_KEY))
+    ).scalar_one_or_none()
+    if row and isinstance(row.value, Mapping):
+        val = str(row.value.get("mode", "supervised")).strip().lower()
+        if val in {"supervised", "autonomous"}:
+            return val
+    return "supervised"
+
+
+async def set_autonomy_mode(
+    db: AsyncSession,
+    *,
+    mode: str,
+    actor_username: str,
+    actor_user_id: Optional[str] = None,
+) -> dict[str, Any]:
+    clean_mode = (mode or "").strip().lower()
+    if clean_mode not in {"supervised", "autonomous"}:
+        raise ValueError("El modo de autonomía debe ser 'supervised' o 'autonomous'.")
+
+    db_uid = _safe_db_user_id(actor_user_id)
+    if db_uid is not None and await db.get(User, db_uid) is None:
+        db_uid = None
+
+    row = (
+        await db.execute(select(SystemConfig).where(SystemConfig.key == AUTONOMY_CONFIG_KEY))
+    ).scalar_one_or_none()
+    val_payload = {
+        "mode": clean_mode,
+        "updated_by": actor_username,
+        "updated_at": datetime.now(timezone.utc).isoformat(),
+    }
+    if row is None:
+        row = SystemConfig(
+            key=AUTONOMY_CONFIG_KEY,
+            value=val_payload,
+            category="agent",
+            updated_by=db_uid,
+        )
+        db.add(row)
+    else:
+        row.value = val_payload
+        row.updated_by = db_uid
+
+    await db.flush()
+    await _safe_audit(
+        db,
+        action="AGENT_AUTONOMY_MODE_CHANGED",
+        resource="agent_autonomy",
+        resource_id=AUTONOMY_CONFIG_KEY,
+        username=actor_username,
+        user_id=db_uid,
+        details={"mode": clean_mode},
+    )
+    out = {"mode": clean_mode, "updated_by": actor_username, "updated_at": val_payload["updated_at"]}
+    await _safe_broadcast("agent_autonomy_update", out)
+    return out
+
+
+async def execute_create_operational_alert(
+    db: AsyncSession,
+    payload: Mapping[str, Any],
+    *,
+    actor_username: str,
+    actor_user_id: Optional[str] = None,
+) -> dict[str, Any]:
+    """Crea una alerta operativa real en BD y la transmite por WebSocket."""
+    title = str(payload.get("title") or "Alerta táctica generada por Agente IA").strip()[:250]
+    message = str(payload.get("message") or title).strip()[:2000]
+    sev_str = str(payload.get("severity") or "high").strip().lower()
+    sev_map = {
+        "low": AlertSeverity.LOW,
+        "medium": AlertSeverity.MEDIUM,
+        "high": AlertSeverity.HIGH,
+        "critical": AlertSeverity.CRITICAL,
+    }
+    severity = sev_map.get(sev_str, AlertSeverity.HIGH)
+
+    type_str = str(payload.get("alert_type") or "restricted_zone").strip().lower()
+    type_map = {
+        "restricted_zone": AlertType.RESTRICTED_ZONE,
+        "anomalous_behavior": AlertType.ANOMALOUS_BEHAVIOR,
+        "system": AlertType.SYSTEM,
+    }
+    atype = type_map.get(type_str, AlertType.RESTRICTED_ZONE)
+
+    det_id = str(payload.get("detection_id") or "").strip() or None
+    if det_id and await db.get(Detection, det_id) is None:
+        det_id = None
+
+    alert = Alert(
+        detection_id=det_id,
+        type=atype,
+        severity=severity,
+        status=AlertStatus.OPEN,
+        title=title,
+        message=message,
+        notes=f"[AGENTE] Creada por {actor_username}",
+    )
+    db.add(alert)
+    await db.flush()
+    await _safe_audit(
+        db,
+        action="AGENT_ALERT_CREATED",
+        resource="alert",
+        resource_id=alert.id,
+        username=actor_username,
+        user_id=actor_user_id,
+        details={"severity": severity.value, "detection_id": det_id},
+    )
+
+    out = {
+        "executed": True,
+        "alert_id": alert.id,
+        "detection_id": det_id,
+        "title": alert.title,
+        "severity": severity.value,
+        "status": alert.status.value,
+    }
+    await _safe_broadcast_channel(
+        "alert",
+        {
+            "id": alert.id,
+            "detection_id": det_id,
+            "type": atype.value,
+            "severity": severity.value,
+            "status": alert.status.value,
+            "title": alert.title,
+            "message": alert.message,
+            "description": alert.message,
+            "created_at": alert.created_at.isoformat() if alert.created_at else datetime.now(timezone.utc).isoformat(),
+        },
+    )
+    await _safe_broadcast("agent_action_update", {"action_type": "create_operational_alert", "result": out})
+    return out
+
+
+async def execute_resolve_detection(
+    db: AsyncSession,
+    payload: Mapping[str, Any],
+    *,
+    actor_username: str,
+    actor_user_id: Optional[str] = None,
+) -> dict[str, Any]:
+    """Resuelve o descarta una detección real existente en BD."""
+    det_id = str(payload.get("detection_id") or "").strip()
+    det = await db.get(Detection, det_id) if det_id else None
+    if det is None:
+        det = (
+            await db.execute(
+                select(Detection)
+                .where(Detection.status.in_([DetectionStatus.ACTIVE, DetectionStatus.PENDING]))
+                .order_by(desc(Detection.created_at))
+                .limit(1)
+            )
+        ).scalars().first()
+    if det is None:
+        return {"executed": False, "reason": "No hay detecciones activas para resolver."}
+
+    res_str = str(payload.get("resolution") or "resolved").strip().lower()
+    target_status = DetectionStatus.DISCARDED if res_str in {"discard", "discarded", "false_positive"} else DetectionStatus.RESOLVED
+    justification = str(payload.get("justification") or "Resolución asistida por Agente IA.").strip()[:400]
+
+    det.status = target_status
+    det.notes = f"{(det.notes or '').strip()} | [AGENTE {target_status.value.upper()}] {justification}".strip(" |")
+    await db.flush()
+    await _safe_audit(
+        db,
+        action="AGENT_DETECTION_RESOLVED",
+        resource="detection",
+        resource_id=det.id,
+        username=actor_username,
+        user_id=actor_user_id,
+        details={"new_status": target_status.value, "justification": justification},
+    )
+    out = {
+        "executed": True,
+        "detection_id": det.id,
+        "new_status": target_status.value,
+        "notes": det.notes,
+    }
+    await _safe_broadcast_channel(
+        "detection",
+        {
+            "id": det.id,
+            "sensor_id": det.sensor_id,
+            "zone_id": det.zone_id,
+            "latitude": float(det.latitude),
+            "longitude": float(det.longitude),
+            "altitude": float(det.altitude),
+            "speed": float(det.speed),
+            "heading": float(det.heading),
+            "status": target_status.value,
+            "threat_level": det.threat_level.value if hasattr(det.threat_level, "value") else str(det.threat_level),
+            "ai_analyzed": bool(det.ai_analyzed),
+            "ai_confidence": det.ai_confidence,
+            "is_drone": bool(det.is_drone),
+            "notes": det.notes,
+        },
+    )
+    await _safe_broadcast("agent_action_update", {"action_type": "resolve_detection", "result": out})
+    return out
+
+
+async def execute_update_sensor_status(
+    db: AsyncSession,
+    payload: Mapping[str, Any],
+    *,
+    actor_username: str,
+    actor_user_id: Optional[str] = None,
+) -> dict[str, Any]:
+    """Actualiza el estado de un sensor real en BD y notifica por WebSocket."""
+    sensor_ref = str(payload.get("sensor_id") or payload.get("sensor_name") or "").strip()
+    sensor: Optional[Sensor] = None
+    if sensor_ref:
+        sensor = await db.get(Sensor, sensor_ref)
+        if sensor is None:
+            sensor = (
+                await db.execute(select(Sensor).where(Sensor.name == sensor_ref).limit(1))
+            ).scalars().first()
+    if sensor is None:
+        sensor = (
+            await db.execute(select(Sensor).order_by(Sensor.created_at).limit(1))
+        ).scalars().first()
+    if sensor is None:
+        return {"executed": False, "reason": "No hay sensores registrados en la base de datos."}
+
+    st_str = str(payload.get("status") or "active").strip().lower()
+    st_map = {
+        "active": SensorStatus.ACTIVE,
+        "inactive": SensorStatus.INACTIVE,
+        "maintenance": SensorStatus.MAINTENANCE,
+        "calibrating": SensorStatus.CALIBRATING,
+    }
+    new_status = st_map.get(st_str, SensorStatus.ACTIVE)
+    justification = str(payload.get("justification") or "Ajuste operativo de sensor.").strip()[:400]
+
+    prev_status = sensor.status.value if hasattr(sensor.status, "value") else str(sensor.status)
+    sensor.status = new_status
+    if new_status == SensorStatus.ACTIVE:
+        sensor.last_active = datetime.now(timezone.utc)
+    await db.flush()
+    await _safe_audit(
+        db,
+        action="AGENT_SENSOR_STATUS_UPDATED",
+        resource="sensor",
+        resource_id=sensor.id,
+        username=actor_username,
+        user_id=actor_user_id,
+        details={"sensor_name": sensor.name, "previous": prev_status, "new_status": new_status.value, "justification": justification},
+    )
+
+    out = {
+        "executed": True,
+        "sensor_id": sensor.id,
+        "sensor_name": sensor.name,
+        "previous_status": prev_status,
+        "new_status": new_status.value,
+    }
+    await _safe_broadcast_channel(
+        "sensor",
+        {
+            "id": sensor.id,
+            "name": sensor.name,
+            "type": sensor.type.value if hasattr(sensor.type, "value") else str(sensor.type),
+            "status": new_status.value,
+            "latitude": float(sensor.latitude),
+            "longitude": float(sensor.longitude),
+            "range_km": float(sensor.range_km or 5.0),
+            "detections_count": int(sensor.detections_count or 0),
+            "last_active": sensor.last_active.isoformat() if sensor.last_active else None,
+        },
+    )
+    await _safe_broadcast("agent_action_update", {"action_type": "update_sensor_status", "result": out})
+    return out
+
+
+async def _dispatch_action_execution(
+    db: AsyncSession,
+    *,
+    action_type: str,
+    payload: Mapping[str, Any],
+    actor_username: str,
+    actor_user_id: Optional[str] = None,
+) -> dict[str, Any]:
+    if action_type == "triage_alert":
+        return await execute_triage_alert(db, payload, actor_username=actor_username, actor_user_id=actor_user_id)
+    if action_type == "create_temp_geofence":
+        return await execute_create_temp_geofence(db, payload, actor_username=actor_username, actor_user_id=actor_user_id)
+    if action_type == "generate_forensic_report":
+        return await execute_generate_forensic_report(db, payload, actor_username=actor_username, actor_user_id=actor_user_id)
+    if action_type == "dispatch_soar_event":
+        return await execute_dispatch_soar_event(db, payload, actor_username=actor_username, actor_user_id=actor_user_id)
+    if action_type == "create_operational_alert":
+        return await execute_create_operational_alert(db, payload, actor_username=actor_username, actor_user_id=actor_user_id)
+    if action_type == "resolve_detection":
+        return await execute_resolve_detection(db, payload, actor_username=actor_username, actor_user_id=actor_user_id)
+    if action_type == "update_sensor_status":
+        return await execute_update_sensor_status(db, payload, actor_username=actor_username, actor_user_id=actor_user_id)
+    raise ValueError(f"Tipo de acción no soportado: {action_type}")
+
+
+async def propose_or_execute_action(
+    db: Optional[AsyncSession],
+    *,
+    action_type: str,
+    summary: str,
+    payload: Mapping[str, Any],
+    requested_by: str,
+    requested_role: str,
+    user_id: Optional[str] = None,
+    session_id: Optional[str] = None,
+    trace_id: Optional[str] = None,
+    risk_level: str = "high",
+) -> dict[str, Any]:
+    """En modo `supervised` propone HITL; en modo `autonomous` ejecuta directo respetando RBAC y AuditLog."""
+    if db is None:
+        return {"proposed": False, "autonomous": False, "reason": "Sin sesión de base de datos."}
+
+    required_perm = ACTION_PERMISSIONS.get(action_type, "alerts:write")
+    if not has_permission(requested_role, required_perm):
+        return {
+            "proposed": False,
+            "autonomous": False,
+            "executed": False,
+            "error": f"Permiso '{required_perm}' requerido para '{action_type}' (rol '{requested_role}').",
+        }
+
+    mode = await get_autonomy_mode(db)
+    if mode != "autonomous":
+        prop = await propose_action(
+            db,
+            action_type=action_type,
+            summary=summary,
+            payload=payload,
+            requested_by=requested_by,
+            requested_role=requested_role,
+            session_id=session_id,
+            trace_id=trace_id,
+            risk_level=risk_level,
+        )
+        return {**prop, "autonomous": False}
+
+    result = await _dispatch_action_execution(
+        db,
+        action_type=action_type,
+        payload=payload,
+        actor_username=requested_by,
+        actor_user_id=user_id,
+    )
+    action = AgentAction(
+        session_id=session_id,
+        trace_id=trace_id,
+        action_type=action_type,
+        risk_level=risk_level,
+        status="executed" if result.get("executed") else "failed",
+        summary=summary[:1000],
+        payload_json=dict(payload),
+        result_json=result,
+        requested_by=requested_by,
+        requested_role=requested_role,
+        decided_by="agente-autonomo",
+        decision_note="Ejecutado automáticamente en Modo Autónomo Total.",
+        decided_at=datetime.now(timezone.utc),
+    )
+    db.add(action)
+    await db.flush()
+    await _safe_audit(
+        db,
+        action="AGENT_ACTION_AUTONOMOUS_EXECUTED",
+        resource="agent_action",
+        resource_id=action.id,
+        username=requested_by,
+        user_id=user_id,
+        details={"action_type": action_type, "status": action.status},
+    )
+    serialized = serialize_action(action)
+    await _safe_broadcast("agent_action_update", {"action_type": action_type, "action": serialized, "autonomous": True})
+    return {
+        "proposed": False,
+        "autonomous": True,
+        "executed": bool(result.get("executed")),
+        "action": serialized,
+        **result,
+    }
+
+
 async def propose_action(
     db: Optional[AsyncSession],
     *,
@@ -505,16 +929,16 @@ async def confirm_action(
         return "ok", data
 
     payload = dict(action.payload_json or {})
-    if action.action_type == "triage_alert":
-        result = await execute_triage_alert(db, payload, actor_username=actor_username, actor_user_id=actor_user_id)
-    elif action.action_type == "create_temp_geofence":
-        result = await execute_create_temp_geofence(db, payload, actor_username=actor_username, actor_user_id=actor_user_id)
-    elif action.action_type == "generate_forensic_report":
-        result = await execute_generate_forensic_report(db, payload, actor_username=actor_username, actor_user_id=actor_user_id)
-    elif action.action_type == "dispatch_soar_event":
-        result = await execute_dispatch_soar_event(db, payload, actor_username=actor_username, actor_user_id=actor_user_id)
-    else:
-        return "error", {"detail": f"Tipo de acción no soportado: {action.action_type}"}
+    try:
+        result = await _dispatch_action_execution(
+            db,
+            action_type=action.action_type,
+            payload=payload,
+            actor_username=actor_username,
+            actor_user_id=actor_user_id,
+        )
+    except ValueError as exc:
+        return "error", {"detail": str(exc)}
 
     action.status = "executed" if result.get("executed") else "failed"
     action.result_json = result

@@ -27,7 +27,7 @@ from app.core.security import get_current_user
 
 # Router imports
 from app.api.v1.endpoints import (
-    auth, users, detections, sensors, alerts, zones, reports, audit, config, websocket, ai, predictions, agent
+    auth, users, detections, sensors, alerts, zones, reports, audit, config, websocket, ai, predictions, agent, simulation
 )
 
 logger = structlog.get_logger(__name__)
@@ -61,6 +61,9 @@ async def lifespan(app: FastAPI):
     try:
         yield
     finally:
+        from app.services.simulation_service import stop_telemetry_stream
+
+        await stop_telemetry_stream()
         if rag_scheduler is not None:
             stop_rag_scheduler()
         if scheduler:
@@ -189,6 +192,7 @@ app.include_router(config.router,      prefix=f"{PREFIX}/config",     tags=["Con
 app.include_router(ai.router,          prefix=f"{PREFIX}/ai",         tags=["AI"])
 app.include_router(predictions.router, prefix=f"{PREFIX}/predictions", tags=["Analítica Predictiva"])
 app.include_router(agent.router,       prefix=f"{PREFIX}/agent",      tags=["Agente IA (LangGraph)"])
+app.include_router(simulation.router,  prefix=f"{PREFIX}/simulation", tags=["Simulador Operativo"])
 app.include_router(websocket.router,   prefix="/ws",                  tags=["WebSocket"])
 
 

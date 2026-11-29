@@ -179,3 +179,50 @@ test('renderiza spans visuales, artefactos PDF, tarjetas HITL, memoria y eval si
 
   assert.match(element('agent-eval-summary').textContent, /18\/18 \(100%\).*PASSED/);
 });
+
+test('renderiza modo de autonomía dual, hilo conversacional e impacto real sin XSS', () => {
+  const vm = new DashboardViewModel();
+  vm.state.agentAutonomyMode = 'autonomous';
+  vm.state.simulationStatus = {
+    active_zones: 5,
+    active_sensors: 4,
+    total_sensors: 5,
+    active_detections: 2,
+    open_alerts: 1,
+    stream_running: true,
+  };
+  vm.state.agentChatHistory = [
+    { role: 'user', text: 'Analiza <script>alert(2)</script>' },
+    { role: 'agent', action: 'CREAR_GEOCERCA', text: 'Geocerca aplicada sobre DET-01 <img src=x>' },
+  ];
+  vm.state.agentResult = {
+    engine: 'langgraph',
+    provider: 'gemini',
+    autonomy_mode: 'autonomous',
+    guardrails: { input_passed: true, output_passed: true },
+    output: {
+      recommended_action: 'ACCION_OPERATIVA_EJECUTADA',
+      priority: 'CRITICAL',
+      summary: 'Contención autónoma ejecutada.',
+    },
+    tools_called: ['inspect_detection_full', 'create_temp_geofence'],
+    executed_actions: [
+      { action_type: 'create_temp_geofence', decided_by: 'agente-autonomo' },
+    ],
+    proposed_actions: [],
+    artifacts: [{ format: 'pdf' }],
+    rag_citations: [],
+    telemetry_trace: { spans: [], total_latency_ms: 42.1, estimated_tokens: 180 },
+  };
+
+  vm._renderAgentMonitor();
+
+  assert.equal(element('agent-autonomy-badge').textContent, 'AUTÓNOMO TOTAL');
+  assert.match(element('sim-status-badge').textContent, /5 zonas · 4\/5 sensores · 2 det · 1 alertas · STREAM EN VIVO/);
+  assert.equal(element('agent-chat-thread').hidden, false);
+  assert.equal(element('agent-chat-thread').children.length, 2);
+  assert.match(element('agent-chat-thread').children[0].textContent, /<script>alert\(2\)<\/script>/);
+  assert.equal(element('agent-action-impact').children.length, 2);
+  assert.match(element('agent-action-impact').children[0].textContent, /EJECUTADO: create_temp_geofence \(agente-autonomo\)/);
+  assert.match(element('agent-action-impact').children[1].textContent, /REPORTE: PDF/);
+});

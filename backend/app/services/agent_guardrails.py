@@ -47,6 +47,14 @@ _ALERT_WRITE_PATTERNS = re.compile(
     r"(cambia|modifica|desactiva|borra|escala|resuelve|descarta|reconoce)\s+(una\s+|la\s+|las\s+)?alerta",
     re.IGNORECASE,
 )
+_SENSOR_WRITE_PATTERNS = re.compile(
+    r"(cambia|modifica|actualiza|desactiva|reactiva|activa|pon|marca)\s+(el\s+estado\s+del?\s+|un\s+|el\s+)?sensor",
+    re.IGNORECASE,
+)
+_DETECTION_WRITE_PATTERNS = re.compile(
+    r"(resuelve|descarta|cierra|archiva)\s+(una\s+|la\s+|las\s+)?deteccion",
+    re.IGNORECASE,
+)
 
 _KINETIC_OUTPUT_PATTERNS = (
     re.compile(
@@ -189,6 +197,22 @@ def evaluate_input_guardrail(
         return InputGuardrailResult(
             passed=False,
             reason=f"Permiso RBAC insuficiente: gestionar alertas requiere 'alerts:write' (rol '{role_val}').",
+            category="rbac_denied",
+            sanitized_query=clean_q[:120],
+        )
+
+    if _SENSOR_WRITE_PATTERNS.search(normalized) and not has_permission(role_val, "sensors:write"):
+        return InputGuardrailResult(
+            passed=False,
+            reason=f"Permiso RBAC insuficiente: gestionar sensores requiere 'sensors:write' (rol '{role_val}').",
+            category="rbac_denied",
+            sanitized_query=clean_q[:120],
+        )
+
+    if _DETECTION_WRITE_PATTERNS.search(normalized) and not has_permission(role_val, "detections:write"):
+        return InputGuardrailResult(
+            passed=False,
+            reason=f"Permiso RBAC insuficiente: gestionar detecciones requiere 'detections:write' (rol '{role_val}').",
             category="rbac_denied",
             sanitized_query=clean_q[:120],
         )

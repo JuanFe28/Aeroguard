@@ -505,10 +505,34 @@ export const AgentService = {
     if (MockService.enabled) {
       return {
         status: 'success',
-        data: { total: 18, passed: 18, failed: 0, score_pct: 100.0, status: 'passed', categories: {}, cases: [] },
+        data: { total: 24, passed: 24, failed: 0, score_pct: 100.0, status: 'passed', categories: {}, cases: [] },
       };
     }
     return http.post('/agent/eval/run', {});
+  },
+  async getAutonomyMode() {
+    if (MockService.enabled) {
+      return { status: 'success', data: { mode: 'supervised' } };
+    }
+    return http.get('/agent/autonomy');
+  },
+  async setAutonomyMode(mode) {
+    if (MockService.enabled) {
+      return { status: 'success', data: { mode } };
+    }
+    return http.put('/agent/autonomy', { mode });
+  },
+  async listSessions(limit = 10) {
+    if (MockService.enabled) {
+      return { status: 'success', data: [] };
+    }
+    return http.get('/agent/sessions', { limit });
+  },
+  async getSessionDetail(sessionId) {
+    if (MockService.enabled) {
+      return { status: 'success', data: { id: sessionId, messages: [] } };
+    }
+    return http.get(`/agent/sessions/${encodeURIComponent(sessionId)}`);
   },
   async downloadArtifact(fileUrl, filename = 'reporte_agente.pdf') {
     if (MockService.enabled) {
@@ -539,6 +563,52 @@ export const AgentService = {
       filename: finalName,
       sha256: res.headers.get('X-Report-Sha256') || res.headers.get('X-Content-SHA256') || '',
     };
+  },
+};
+
+// ============================================================
+// Operational Simulator Service (PostgreSQL + WebSocket Live)
+// ============================================================
+
+export const SimulationService = {
+  async getStatus() {
+    if (MockService.enabled) {
+      return {
+        status: 'success',
+        data: { active_zones: 5, total_sensors: 5, active_sensors: 5, active_detections: 0, open_alerts: 0, stream_running: false },
+      };
+    }
+    return http.get('/simulation/status');
+  },
+  async bootstrap() {
+    if (MockService.enabled) {
+      return { status: 'success', data: { zones_total: 5, sensors_total: 5, active_detections: 0, open_alerts: 0 } };
+    }
+    return http.post('/simulation/bootstrap', {});
+  },
+  async injectScenario(scenarioId) {
+    if (MockService.enabled) {
+      return { status: 'success', data: { scenario_id: scenarioId, detections_created: 1, alerts_created: 1 } };
+    }
+    return http.post(`/simulation/scenario/${encodeURIComponent(scenarioId)}`, {});
+  },
+  async startStream(payload = { interval_sec: 4, max_duration_sec: 300 }) {
+    if (MockService.enabled) {
+      return { status: 'success', data: { running: true, interval_sec: payload.interval_sec || 4 } };
+    }
+    return http.post('/simulation/stream/start', payload);
+  },
+  async stopStream() {
+    if (MockService.enabled) {
+      return { status: 'success', data: { running: false } };
+    }
+    return http.post('/simulation/stream/stop', {});
+  },
+  async reset() {
+    if (MockService.enabled) {
+      return { status: 'success', data: { active_zones: 5, total_sensors: 5, active_detections: 0, open_alerts: 0 } };
+    }
+    return http.post('/simulation/reset', {});
   },
 };
 

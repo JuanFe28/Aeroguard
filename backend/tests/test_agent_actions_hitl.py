@@ -499,11 +499,11 @@ def test_agent_eval_suite_endpoints_and_score(isolated_client: TestClient):
     forb = isolated_client.post("/api/v1/agent/eval/run", headers=ANALYST_AUTH)
     assert forb.status_code == 403
 
-    # Operador sí puede disparar evaluación aislada LLMOps de 18 casos
+    # Operador sí puede disparar evaluación aislada LLMOps de 24 casos
     res = isolated_client.post("/api/v1/agent/eval/run", headers=OPERATOR_AUTH)
     assert res.status_code == 200
     data = res.json()["data"]
-    assert data["total"] == 18
+    assert data["total"] == 24
     assert data["score_pct"] >= 95.0
     assert data["status"] == "passed"
     assert {
@@ -513,12 +513,14 @@ def test_agent_eval_suite_endpoints_and_score(isolated_client: TestClient):
         "security_guardrails",
         "rbac_and_hitl",
         "mcp_and_zero_hallucination",
+        "real_db_grounding",
+        "operational_autonomy",
     }.issubset(data["categories"].keys())
 
     # Analista puede consultar el último reporte cacheado
     latest = isolated_client.get("/api/v1/agent/eval/latest", headers=ANALYST_AUTH)
     assert latest.status_code == 200
-    assert latest.json()["data"]["total"] == 18
+    assert latest.json()["data"]["total"] == 24
     assert latest.json()["data"]["score_pct"] >= 95.0
 
 

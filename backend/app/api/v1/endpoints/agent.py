@@ -14,7 +14,12 @@ from app.core.database import get_db
 from app.core.security import require_permission
 from app.core.validation import StrictJsonRoute, UUIDText, valid_uuid
 from app.models.models import AgentMessage, AgentSession, AgentTrace
-from app.services.agent_actions_service import confirm_action, list_actions
+from app.services.agent_actions_service import (
+    confirm_action,
+    get_autonomy_mode,
+    list_actions,
+    set_autonomy_mode,
+)
 from app.services.agent_eval_service import get_latest_eval_report, run_agent_eval_suite
 from app.services.agent_graph_service import (
     agent_graph_service,
@@ -98,6 +103,12 @@ class McpRpcSchema(BaseModel):
     id: Optional[Any] = 1
     method: str = Field(min_length=1, max_length=128)
     params: dict[str, Any] = Field(default_factory=dict)
+
+
+class AgentAutonomySchema(BaseModel):
+    model_config = ConfigDict(allow_inf_nan=False)
+
+    mode: Literal["supervised", "autonomous"]
 
 
 @router.post("/query", summary="Consultar al agente IA LangGraph con RAG, herramientas y guardrails")
@@ -339,6 +350,30 @@ async def list_agent_traces(
     }
 
 
+@router.get("/autonomy", summary="Consultar el modo de autonomía activo del agente (supervised o autonomous)")
+async def get_agent_autonomy_mode(
+    db: AsyncSession = Depends(get_db),
+    current_user=Depends(require_permission("alerts:read")),
+):
+    mode = await get_autonomy_mode(db)
+    return {"status": "success", "data": {"mode": mode}}
+
+
+@router.put("/autonomy", summary="Cambiar el modo de autonomía del agente (solo administrador)")
+async def update_agent_autonomy_mode(
+    body: AgentAutonomySchema,
+    db: AsyncSession = Depends(get_db),
+    current_user=Depends(require_permission("config:write")),
+):
+    data = await set_autonomy_mode(
+        db,
+        mode=body.mode,
+        actor_username=current_user.username,
+        actor_user_id=str(getattr(current_user, "id", "")),
+    )
+    return {"status": "success", "data": data}
+
+
 @router.get("/llmops/summary", summary="Resumen de observabilidad LLMOps y estado RAG Qdrant")
 async def agent_llmops_summary(
     db: AsyncSession = Depends(get_db),
@@ -346,6 +381,7 @@ async def agent_llmops_summary(
 ):
     summary = await get_llmops_summary(db)
     summary["rag_status"] = agent_rag_service.status()
+    summary["autonomy_mode"] = await get_autonomy_mode(db)
     return {"status": "success", "data": summary}
 
 
@@ -360,7 +396,7 @@ async def get_agent_eval_latest(current_user=Depends(require_permission("alerts:
     return {"status": "success", "data": get_latest_eval_report()}
 
 
-@router.post("/eval/run", summary="Ejecutar Eval Suite LLMOps (18 casos en entorno aislado)")
+@router.post("/eval/run", summary="Ejecutar Eval Suite LLMOps (24 casos en entorno aislado)")
 async def trigger_agent_eval(current_user=Depends(require_permission("alerts:write"))):
     report = await run_agent_eval_suite(run_by=current_user.username)
     return {"status": "success", "data": report}

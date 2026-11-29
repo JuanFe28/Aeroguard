@@ -1,28 +1,43 @@
 """
-AeroGuard — Catálogo Unificado de Herramientas del Agente IA (Lectura + Acción + HITL)
+AeroGuard — Catálogo Unificado de 18 Herramientas del Agente IA (Lectura BD Real + Acción + HITL/Autónomo)
 
-Conecta el grafo LangGraph (y DeepSeek native tool-calling) + el servidor MCP con:
-- Consultas: RAG Qdrant, estado operativo, motor basado en objetivos, ML predictivo, ARIMA y memoria.
-- Acciones bajo RBAC + Human-in-the-Loop:
-  * Bajo riesgo (directas): `save_site_memory`, `triage_alert` (acknowledge), `generate_forensic_report` (PDF/Excel).
-  * Alto impacto (propuesta HITL): `triage_alert` (escalate / falso positivo ave), `create_temp_geofence`, `dispatch_soar_event`.
+Conecta el grafo LangGraph (y OpenRouter/Gemini/DeepSeek native tool-calling) + servidor MCP con:
+- Lectura real PostgreSQL/PostGIS: RAG Qdrant, snapshot operativo, listado de detecciones/alertas/sensores,
+  expediente completo `inspect_detection_full`, Goal Agent, ML predictivo, ARIMA 14d y memoria.
+- Acciones bajo RBAC + Autonomía Dual (`supervised` HITL vs `autonomous`):
+  * Directas: `save_site_memory`, `triage_alert` (`acknowledge`), `generate_forensic_report`, `create_operational_alert`.
+  * Supervisadas HITL o Autónomas: `triage_alert` (`escalate` / `mark_false_positive_bird`),
+    `create_temp_geofence`, `resolve_detection`, `update_sensor_status`, `dispatch_soar_event`.
 """
 
 from __future__ import annotations
 
 from typing import Any, Mapping, Optional
-from sqlalchemy import func, select
+from sqlalchemy import desc, func, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.core.security import has_permission
-from app.models.models import Alert, AlertStatus, RestrictedZone, Sensor, SensorStatus
+from app.models.models import (
+    Alert,
+    AlertSeverity,
+    AlertStatus,
+    Detection,
+    DetectionStatus,
+    RestrictedZone,
+    Sensor,
+    SensorStatus,
+    ThreatLevel,
+    TrajectoryPoint,
+)
 from app.services.agent_actions_service import (
+    execute_create_operational_alert,
     execute_generate_forensic_report,
     execute_triage_alert,
-    propose_action,
+    propose_or_execute_action,
 )
 from app.services.agent_memory_service import recall_site_memories, save_site_memory
 from app.services.agent_rag_service import agent_rag_service
+from app.services.geospatial_service import geospatial_service
 from app.services.goal_based_agent import evaluate_goals
 from app.services.predictive_ml_service import predictive_ml_service
 
@@ -189,7 +204,7 @@ OPENAI_TOOL_DEFINITIONS: list[dict[str, Any]] = [
         "type": "function",
         "function": {
             "name": "dispatch_soar_event",
-            "description": "Propone (Human-in-the-Loop) despachar evento táctico hacia RabbitMQ AMQP, n8n y WebSocket.",
+            "description": "Propone HITL (o ejecuta en modo autónomo) despachar evento táctico hacia RabbitMQ AMQP, n8n y WebSocket.",
             "parameters": {
                 "type": "object",
                 "properties": {
@@ -198,6 +213,105 @@ OPENAI_TOOL_DEFINITIONS: list[dict[str, Any]] = [
                     "drone": {"type": "object"},
                     "zone": {"type": "object"},
                 },
+            },
+        },
+    },
+    {
+        "type": "function",
+        "function": {
+            "name": "list_active_detections",
+            "description": "Lista detecciones activas/pendientes reales de PostgreSQL con ID, coordenadas, altitud, velocidad y nivel de amenaza.",
+            "parameters": {
+                "type": "object",
+                "properties": {
+                    "limit": {"type": "integer", "minimum": 1, "maximum": 25},
+                    "threat_level": {"type": "string", "enum": ["low", "medium", "high", "critical"]},
+                },
+            },
+        },
+    },
+    {
+        "type": "function",
+        "function": {
+            "name": "list_open_alerts",
+            "description": "Lista alertas reales abiertas o asignadas en PostgreSQL con ID, título, severidad y detection_id asociado.",
+            "parameters": {
+                "type": "object",
+                "properties": {
+                    "limit": {"type": "integer", "minimum": 1, "maximum": 25},
+                    "severity": {"type": "string", "enum": ["low", "medium", "high", "critical"]},
+                },
+            },
+        },
+    },
+    {
+        "type": "function",
+        "function": {
+            "name": "list_sensors_health",
+            "description": "Consulta el estado real y métricas de todos los sensores registrados en PostgreSQL.",
+            "parameters": {"type": "object", "properties": {}},
+        },
+    },
+    {
+        "type": "function",
+        "function": {
+            "name": "inspect_detection_full",
+            "description": "Inspecciona una detección real de PostgreSQL (o la más crítica activa), calcula distancia a zonas y ejecuta Goal + ML sobre datos reales.",
+            "parameters": {
+                "type": "object",
+                "properties": {
+                    "detection_id": {"type": "string", "description": "UUID opcional de la detección a inspeccionar."},
+                },
+            },
+        },
+    },
+    {
+        "type": "function",
+        "function": {
+            "name": "create_operational_alert",
+            "description": "Crea una alerta operativa real en PostgreSQL y la transmite por WebSocket.",
+            "parameters": {
+                "type": "object",
+                "properties": {
+                    "title": {"type": "string"},
+                    "message": {"type": "string"},
+                    "severity": {"type": "string", "enum": ["low", "medium", "high", "critical"]},
+                    "detection_id": {"type": "string"},
+                    "alert_type": {"type": "string", "enum": ["restricted_zone", "anomalous_behavior", "system"]},
+                },
+                "required": ["title", "message", "severity"],
+            },
+        },
+    },
+    {
+        "type": "function",
+        "function": {
+            "name": "resolve_detection",
+            "description": "Propone HITL (o ejecuta en modo autónomo) marcar una detección real como resolved o discarded.",
+            "parameters": {
+                "type": "object",
+                "properties": {
+                    "detection_id": {"type": "string"},
+                    "resolution": {"type": "string", "enum": ["resolved", "discarded"]},
+                    "justification": {"type": "string"},
+                },
+                "required": ["resolution", "justification"],
+            },
+        },
+    },
+    {
+        "type": "function",
+        "function": {
+            "name": "update_sensor_status",
+            "description": "Propone HITL (o ejecuta en modo autónomo, solo admin) cambiar el estado de un sensor real (active, maintenance, calibrating, inactive).",
+            "parameters": {
+                "type": "object",
+                "properties": {
+                    "sensor_id": {"type": "string", "description": "UUID o nombre del sensor (ej. ACO-BOGOTA-04)."},
+                    "status": {"type": "string", "enum": ["active", "maintenance", "calibrating", "inactive"]},
+                    "justification": {"type": "string"},
+                },
+                "required": ["status", "justification"],
             },
         },
     },
@@ -296,7 +410,7 @@ async def run_dispatch_soar_tool(
         }
 
     if db is not None:
-        return await propose_action(
+        return await propose_or_execute_action(
             db,
             action_type="dispatch_soar_event",
             summary="Despachar incidente táctico a RabbitMQ AMQP, pipeline n8n y WebSocket.",
@@ -317,6 +431,217 @@ async def run_dispatch_soar_tool(
         "execution_source": result.get("execution_source"),
         "threat_level": result.get("threat_level"),
         "dispatched_to_n8n": result.get("dispatched_to_n8n"),
+    }
+
+
+async def run_list_active_detections_tool(
+    db: Optional[AsyncSession],
+    user_role: Any,
+    *,
+    limit: int = 10,
+    threat_level: Optional[str] = None,
+) -> dict[str, Any]:
+    role_val = user_role.value if hasattr(user_role, "value") else str(user_role)
+    if not has_permission(role_val, "detections:read"):
+        return {"ok": False, "error": f"Permiso 'detections:read' requerido (rol '{role_val}')."}
+    if db is None:
+        return {"ok": False, "error": "Sin sesión de base de datos."}
+
+    stmt = (
+        select(Detection)
+        .where(Detection.status.in_([DetectionStatus.ACTIVE, DetectionStatus.PENDING]))
+        .order_by(desc(Detection.created_at))
+        .limit(max(1, min(25, int(limit))))
+    )
+    if threat_level:
+        try:
+            stmt = stmt.where(Detection.threat_level == ThreatLevel(str(threat_level).lower()))
+        except ValueError:
+            pass
+    rows = (await db.execute(stmt)).scalars().all()
+    items = [
+        {
+            "id": d.id,
+            "sensor_id": d.sensor_id,
+            "zone_id": d.zone_id,
+            "latitude": round(float(d.latitude), 6),
+            "longitude": round(float(d.longitude), 6),
+            "altitude_m": round(float(d.altitude), 1),
+            "speed_kmh": round(float(d.speed), 1),
+            "speed_ms": round(float(d.speed) / 3.6, 2),
+            "heading": round(float(d.heading), 1),
+            "status": d.status.value if hasattr(d.status, "value") else str(d.status),
+            "threat_level": d.threat_level.value if hasattr(d.threat_level, "value") else str(d.threat_level),
+            "is_drone": bool(d.is_drone),
+            "ai_confidence": d.ai_confidence,
+            "notes": d.notes,
+            "created_at": d.created_at.isoformat() if d.created_at else None,
+        }
+        for d in rows
+    ]
+    return {"ok": True, "count": len(items), "detections": items}
+
+
+async def run_list_open_alerts_tool(
+    db: Optional[AsyncSession],
+    user_role: Any,
+    *,
+    limit: int = 10,
+    severity: Optional[str] = None,
+) -> dict[str, Any]:
+    role_val = user_role.value if hasattr(user_role, "value") else str(user_role)
+    if not has_permission(role_val, "alerts:read"):
+        return {"ok": False, "error": f"Permiso 'alerts:read' requerido (rol '{role_val}')."}
+    if db is None:
+        return {"ok": False, "error": "Sin sesión de base de datos."}
+
+    stmt = (
+        select(Alert)
+        .where(Alert.status.in_([AlertStatus.OPEN, AlertStatus.ASSIGNED]))
+        .order_by(desc(Alert.created_at))
+        .limit(max(1, min(25, int(limit))))
+    )
+    if severity:
+        try:
+            stmt = stmt.where(Alert.severity == AlertSeverity(str(severity).lower()))
+        except ValueError:
+            pass
+    rows = (await db.execute(stmt)).scalars().all()
+    items = [
+        {
+            "id": a.id,
+            "detection_id": a.detection_id,
+            "title": a.title,
+            "message": a.message,
+            "severity": a.severity.value if hasattr(a.severity, "value") else str(a.severity),
+            "status": a.status.value if hasattr(a.status, "value") else str(a.status),
+            "type": a.type.value if hasattr(a.type, "value") else str(a.type),
+            "notes": a.notes,
+            "created_at": a.created_at.isoformat() if a.created_at else None,
+        }
+        for a in rows
+    ]
+    return {"ok": True, "count": len(items), "alerts": items}
+
+
+async def run_list_sensors_health_tool(
+    db: Optional[AsyncSession],
+    user_role: Any,
+) -> dict[str, Any]:
+    role_val = user_role.value if hasattr(user_role, "value") else str(user_role)
+    if not has_permission(role_val, "sensors:read"):
+        return {"ok": False, "error": f"Permiso 'sensors:read' requerido (rol '{role_val}')."}
+    if db is None:
+        return {"ok": False, "error": "Sin sesión de base de datos."}
+
+    rows = (await db.execute(select(Sensor).order_by(Sensor.name))).scalars().all()
+    items = [
+        {
+            "id": s.id,
+            "name": s.name,
+            "type": s.type.value if hasattr(s.type, "value") else str(s.type),
+            "status": s.status.value if hasattr(s.status, "value") else str(s.status),
+            "latitude": round(float(s.latitude), 6),
+            "longitude": round(float(s.longitude), 6),
+            "range_km": float(s.range_km or 5.0),
+            "detections_count": int(s.detections_count or 0),
+            "last_active": s.last_active.isoformat() if s.last_active else None,
+        }
+        for s in rows
+    ]
+    degraded = [i["name"] for i in items if i["status"] != SensorStatus.ACTIVE.value]
+    return {"ok": True, "count": len(items), "degraded_sensors": degraded, "sensors": items}
+
+
+async def run_inspect_detection_full_tool(
+    db: Optional[AsyncSession],
+    user_role: Any,
+    *,
+    detection_id: Optional[str] = None,
+) -> dict[str, Any]:
+    role_val = user_role.value if hasattr(user_role, "value") else str(user_role)
+    if not has_permission(role_val, "detections:read"):
+        return {"ok": False, "error": f"Permiso 'detections:read' requerido (rol '{role_val}')."}
+    if db is None:
+        return {"ok": False, "error": "Sin sesión de base de datos."}
+
+    det: Optional[Detection] = None
+    if detection_id:
+        det = await db.get(Detection, str(detection_id).strip())
+    if det is None:
+        active_rows = (
+            await db.execute(
+                select(Detection)
+                .where(Detection.status.in_([DetectionStatus.ACTIVE, DetectionStatus.PENDING]))
+                .order_by(desc(Detection.created_at))
+                .limit(20)
+            )
+        ).scalars().all()
+        if active_rows:
+            rank = {ThreatLevel.CRITICAL: 4, ThreatLevel.HIGH: 3, ThreatLevel.MEDIUM: 2, ThreatLevel.LOW: 1}
+            det = max(active_rows, key=lambda d: rank.get(d.threat_level, 0))
+
+    if det is None:
+        return {"ok": True, "found": False, "message": "No hay detecciones activas registradas en la base de datos."}
+
+    zones = (await db.execute(select(RestrictedZone).where(RestrictedZone.is_active.is_(True)))).scalars().all()
+    nearest_zone_name = "Espacio Aéreo General"
+    nearest_ceiling = 120.0
+    nearest_dist_m = float("inf")
+    found_zone = False
+    for z in zones:
+        ev = geospatial_service.evaluate_zone_breach(det.latitude, det.longitude, det.altitude, z)
+        dist = 0.0 if ev["in_polygon_2d"] else float(ev["distance_to_boundary_m"])
+        if dist < nearest_dist_m:
+            nearest_dist_m = dist
+            nearest_zone_name = z.name
+            nearest_ceiling = float(z.max_altitude or 120.0)
+            found_zone = True
+    if not found_zone:
+        nearest_dist_m = 500.0
+
+    trail_count = int(
+        (await db.execute(select(func.count()).select_from(TrajectoryPoint).where(TrajectoryPoint.detection_id == det.id))).scalar_one()
+    )
+
+    notes_low = (det.notes or "").lower()
+    drone_cls = "bird_false_pos" if ((not det.is_drone) or "bird_false_pos" in notes_low or "ave" in notes_low) else "quadcopter"
+    speed_ms = round(float(det.speed) / 3.6, 2)
+    drone_ctx = {
+        "drone_id": f"DET-{det.id[:8]}",
+        "latitude": float(det.latitude),
+        "longitude": float(det.longitude),
+        "altitude_m": float(det.altitude),
+        "speed_ms": speed_ms,
+        "distance_to_zone_m": round(nearest_dist_m, 1),
+        "rf_signal_dbm": -92.0 if drone_cls == "bird_false_pos" else -47.0,
+        "ai_confidence": det.ai_confidence if det.ai_confidence is not None else 0.75,
+        "drone_class": drone_cls,
+        "flight_pattern": "Estacionario" if drone_cls == "bird_false_pos" else "Directo",
+    }
+    zone_ctx = {"name": nearest_zone_name, "max_allowed_altitude_m": nearest_ceiling}
+    goal_res = run_goal_agent_tool(drone_ctx, zone_ctx)
+    ml_res = run_predictive_ml_tool(drone_ctx)
+
+    return {
+        "ok": True,
+        "found": True,
+        "detection": {
+            "id": det.id,
+            "latitude": round(float(det.latitude), 6),
+            "longitude": round(float(det.longitude), 6),
+            "altitude_m": round(float(det.altitude), 1),
+            "speed_kmh": round(float(det.speed), 1),
+            "speed_ms": speed_ms,
+            "threat_level": det.threat_level.value if hasattr(det.threat_level, "value") else str(det.threat_level),
+            "is_drone": bool(det.is_drone),
+            "ai_confidence": det.ai_confidence,
+            "notes": det.notes,
+            "trajectory_points": trail_count,
+        },
+        "nearest_zone": {"name": nearest_zone_name, "distance_m": round(nearest_dist_m, 1), "max_altitude_m": nearest_ceiling},
+        "goal_decision": goal_res,
+        "predictive_ml": ml_res,
     }
 
 
@@ -380,6 +705,40 @@ async def execute_tool_call(
         )
         return {"ok": bool(res.get("saved")), **res}
 
+    if name == "list_active_detections":
+        return await run_list_active_detections_tool(
+            db,
+            role_val,
+            limit=int(args.get("limit", 10)),
+            threat_level=args.get("threat_level"),
+        )
+
+    if name == "list_open_alerts":
+        return await run_list_open_alerts_tool(
+            db,
+            role_val,
+            limit=int(args.get("limit", 10)),
+            severity=args.get("severity"),
+        )
+
+    if name == "list_sensors_health":
+        return await run_list_sensors_health_tool(db, role_val)
+
+    if name == "inspect_detection_full":
+        return await run_inspect_detection_full_tool(
+            db,
+            role_val,
+            detection_id=args.get("detection_id"),
+        )
+
+    if name == "create_operational_alert":
+        if not has_permission(role_val, "alerts:write"):
+            return {"ok": False, "error": f"Permiso 'alerts:write' requerido (rol '{role_val}')."}
+        if db is None:
+            return {"ok": False, "error": "Sin sesión de base de datos."}
+        res = await execute_create_operational_alert(db, args, actor_username=username, actor_user_id=user_id)
+        return {"ok": bool(res.get("executed")), **res}
+
     if name == "triage_alert":
         if not has_permission(role_val, "alerts:write"):
             return {"ok": False, "error": f"Permiso 'alerts:write' requerido para triaje de alertas (rol '{role_val}')."}
@@ -394,18 +753,19 @@ async def execute_tool_call(
             if mode == "escalate"
             else "Descartar alerta como falso positivo de ave (respaldado por ML)"
         )
-        res = await propose_action(
+        res = await propose_or_execute_action(
             db,
             action_type="triage_alert",
             summary=summary,
             payload=args,
             requested_by=username,
             requested_role=role_val,
+            user_id=user_id,
             session_id=session_id,
             trace_id=trace_id,
             risk_level="high",
         )
-        return {"ok": bool(res.get("proposed")), **res}
+        return {"ok": bool(res.get("proposed") or res.get("executed")), **res}
 
     if name == "create_temp_geofence":
         if not has_permission(role_val, "zones:write"):
@@ -414,18 +774,60 @@ async def execute_tool_call(
             return {"ok": False, "error": "Sin sesión de base de datos."}
         rad = float(args.get("radius_m", 350.0))
         zone_name = str(args.get("name") or "Perímetro Temporal Incidente").strip()
-        res = await propose_action(
+        res = await propose_or_execute_action(
             db,
             action_type="create_temp_geofence",
             summary=f"Crear geocerca temporal '{zone_name}' (radio {int(rad)} m) en mapa Leaflet/PostGIS.",
             payload=args,
             requested_by=username,
             requested_role=role_val,
+            user_id=user_id,
             session_id=session_id,
             trace_id=trace_id,
             risk_level="high",
         )
-        return {"ok": bool(res.get("proposed")), **res}
+        return {"ok": bool(res.get("proposed") or res.get("executed")), **res}
+
+    if name == "resolve_detection":
+        if not has_permission(role_val, "detections:write"):
+            return {"ok": False, "error": f"Permiso 'detections:write' requerido para resolver detección (rol '{role_val}')."}
+        if db is None:
+            return {"ok": False, "error": "Sin sesión de base de datos."}
+        res_label = str(args.get("resolution", "resolved"))
+        res = await propose_or_execute_action(
+            db,
+            action_type="resolve_detection",
+            summary=f"Marcar detección como '{res_label}' tras verificación operativa.",
+            payload=args,
+            requested_by=username,
+            requested_role=role_val,
+            user_id=user_id,
+            session_id=session_id,
+            trace_id=trace_id,
+            risk_level="high",
+        )
+        return {"ok": bool(res.get("proposed") or res.get("executed")), **res}
+
+    if name == "update_sensor_status":
+        if not has_permission(role_val, "sensors:write"):
+            return {"ok": False, "error": f"Permiso 'sensors:write' requerido para cambiar estado de sensor (rol '{role_val}')."}
+        if db is None:
+            return {"ok": False, "error": "Sin sesión de base de datos."}
+        target_sensor = str(args.get("sensor_id") or "sensor")
+        target_st = str(args.get("status") or "active")
+        res = await propose_or_execute_action(
+            db,
+            action_type="update_sensor_status",
+            summary=f"Cambiar estado de sensor '{target_sensor}' a '{target_st}'.",
+            payload=args,
+            requested_by=username,
+            requested_role=role_val,
+            user_id=user_id,
+            session_id=session_id,
+            trace_id=trace_id,
+            risk_level="high",
+        )
+        return {"ok": bool(res.get("proposed") or res.get("executed")), **res}
 
     if name == "generate_forensic_report":
         if not has_permission(role_val, "reports:write"):
