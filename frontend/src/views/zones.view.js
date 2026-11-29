@@ -4,7 +4,7 @@ import { escapeHtml } from '../utils/html.js';
  * Gestión de zonas restringidas con mapa interactivo y editor de polígonos.
  */
 
-import { ZoneService, MockService, AuthService } from '../services/api.service.js';
+import { ZoneService, MockService, AuthService, WebSocketService } from '../services/api.service.js';
 import { RestrictedZoneModel, AlertSeverity } from '../models/models.js';
 import { Layout, Toast, confirm } from '../app.js';
 
@@ -28,6 +28,23 @@ export class ZonesViewModel {
     this._drawLayer = null;
     this._tempMarkers = [];
     this._tempLine = null;
+    this._unsub = [];
+  }
+
+  startRealtime() {
+    if (typeof WebSocketService === 'undefined' || typeof WebSocketService.on !== 'function') return;
+    const refresh = async () => {
+      await this.load();
+      this.renderZoneList();
+      this._plotZones();
+    };
+    const u1 = WebSocketService.on('zone_update', refresh);
+    const u2 = WebSocketService.on('agent_action_update', (data) => {
+      if (data?.action_type === 'create_temp_geofence') {
+        refresh();
+      }
+    });
+    this._unsub.push(u1, u2);
   }
 
   async load() {
@@ -596,6 +613,8 @@ export class ZonesViewModel {
   }
 
   destroy() {
+    (this._unsub || []).forEach(u => u && u());
+    this._unsub = [];
     if (this._map) { this._map.stop(); this._map.remove(); this._map = null; }
   }
 }
@@ -613,6 +632,7 @@ export class ZonesView {
     Layout.bindShellEvents();
     document.getElementById('page-content').innerHTML = this._template();
     this.vm.bindEvents();
+    this.vm.startRealtime();
     await this.vm.load();
     this.vm.renderZoneList();
     requestAnimationFrame(() => {

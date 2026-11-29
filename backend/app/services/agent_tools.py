@@ -315,6 +315,29 @@ OPENAI_TOOL_DEFINITIONS: list[dict[str, Any]] = [
             },
         },
     },
+    {
+        "type": "function",
+        "function": {
+            "name": "trigger_simulation_scenario",
+            "description": "Inyecta un escenario táctico realista persistido en PostgreSQL (detecciones, alertas, sensores y WebSocket) cuando el operador solicita simular o probar un incidente en vivo.",
+            "parameters": {
+                "type": "object",
+                "properties": {
+                    "scenario_id": {
+                        "type": "string",
+                        "enum": [
+                            "critical_airport_intrusion",
+                            "bird_false_positive",
+                            "authorized_utm_flight",
+                            "multi_threat_wave",
+                        ],
+                        "description": "Escenario táctico a simular en base de datos.",
+                    },
+                },
+                "required": ["scenario_id"],
+            },
+        },
+    },
 ]
 
 
@@ -853,5 +876,27 @@ async def execute_tool_call(
         )
         ok = bool(res.get("proposed") or res.get("dispatched"))
         return {"ok": ok, **res}
+
+    if name == "trigger_simulation_scenario":
+        if not has_permission(role_val, "alerts:write"):
+            return {"ok": False, "error": f"Permiso 'alerts:write' requerido para simular escenarios (rol '{role_val}')."}
+        if db is None:
+            return {"ok": False, "error": "Sin sesión de base de datos."}
+        from app.services.simulation_service import inject_tactical_scenario
+
+        scenario_id = str(args.get("scenario_id") or "critical_airport_intrusion").strip()
+        try:
+            sim_res = await inject_tactical_scenario(db, scenario_id, actor_username=username)
+        except ValueError as exc:
+            return {"ok": False, "error": str(exc)}
+        return {
+            "ok": True,
+            "executed": True,
+            "scenario": sim_res.get("scenario"),
+            "description": sim_res.get("description"),
+            "detections_created": sim_res.get("detections_created") or [],
+            "alerts_created": sim_res.get("alerts_created") or [],
+            "sensors_updated": sim_res.get("sensors_updated") or [],
+        }
 
     return {"ok": False, "error": f"Herramienta desconocida: {name}"}

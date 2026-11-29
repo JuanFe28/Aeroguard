@@ -201,12 +201,25 @@ def test_dual_autonomy_supervised_vs_autonomous_and_ops_actions(isolated_client:
         )
         assert res_det.status_code == 200
         assert any(e["action_type"] == "resolve_detection" for e in res_det.json()["data"]["executed_actions"])
+
+        # Herramienta #19: trigger_simulation_scenario + ui_effects
+        sim_q = isolated_client.post(
+            "/api/v1/agent/query",
+            json={"query": "Simula una intrusión de dron en Palonegro para probar el agente."},
+            headers=OPERATOR_AUTH,
+        )
+        assert sim_q.status_code == 200
+        sim_data = sim_q.json()["data"]
+        assert "trigger_simulation_scenario" in sim_data["tools_called"]
+        assert "detections" in sim_data["ui_effects"]["refresh_targets"]
+        assert sim_data["ui_effects"]["focus_coords"] is not None
+        assert len(sim_data["ui_effects"]["action_proofs"]) >= 1
     finally:
         isolated_client.put("/api/v1/agent/autonomy", json={"mode": "supervised"}, headers=ADMIN_AUTH)
         isolated_client.post("/api/v1/simulation/reset", headers=OPERATOR_AUTH)
 
 
-def test_mcp_exposes_all_18_operational_tools(isolated_client: TestClient):
+def test_mcp_exposes_all_19_operational_tools(isolated_client: TestClient):
     res = isolated_client.post(
         "/api/v1/agent/mcp",
         json={"jsonrpc": "2.0", "id": 99, "method": "tools/list", "params": {}},
@@ -215,7 +228,7 @@ def test_mcp_exposes_all_18_operational_tools(isolated_client: TestClient):
     assert res.status_code == 200
     tools = res.json()["result"]["tools"]
     names = {t["name"] for t in tools}
-    assert len(names) == 18
+    assert len(names) == 19
     assert {
         "list_active_detections",
         "list_open_alerts",
@@ -224,4 +237,5 @@ def test_mcp_exposes_all_18_operational_tools(isolated_client: TestClient):
         "create_operational_alert",
         "resolve_detection",
         "update_sensor_status",
+        "trigger_simulation_scenario",
     }.issubset(names)

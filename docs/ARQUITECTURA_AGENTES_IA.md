@@ -13,9 +13,9 @@ En AeroGuard el agente opera como un **sistema híbrido neuro-simbólico con buc
    - Con `LLM_PROVIDER=auto` (recomendado sin costo), prueba en cascada las claves disponibles en orden **`openrouter` (`openrouter/free`) -> `gemini` (`gemini-3.1-flash-lite`) -> `deepseek` (`deepseek-chat`)** usando la API OpenAI-compatible con `tools = OPENAI_TOOL_DEFINITIONS` y `tool_choice="auto"` **sin** enviar `response_format` junto con `tools` (máximo 4 iteraciones). También puede fijarse un proveedor específico (`openrouter`, `gemini` o `deepseek`).
    - Si algún proveedor gratuito devuelve error temporal o *rate limit* (`429`/`503`), pasa automáticamente al siguiente proveedor y, en último término, al planificador determinista multi-paso (`_deterministic_plan_step`).
    - En modo *offline*/CI o en la Eval Suite aislada (`LLM_PROVIDER=deterministic` o `force_deterministic=True`), ejecuta 100 % local sin consumir cuotas externas.
-2. **Catálogo Unificado de 18 Herramientas (`agent_tools.py` + MCP JSON-RPC 2.0):**
+2. **Catálogo Unificado de 19 Herramientas (`agent_tools.py` + MCP JSON-RPC 2.0):**
    - **Lectura operativa en PostgreSQL y conocimiento (10):** `search_cuas_knowledge` (RAG Qdrant), `get_operational_snapshot` (conteos base BD), `list_active_detections` (detecciones activas/pendientes con altitud, velocidad km/h y m/s), `list_open_alerts` (alertas abiertas/asignadas), `list_sensors_health` (estado/cobertura de sensores), `inspect_detection_full` (detección real + distancia a zona + Goal + ML), `evaluate_goal_agent` (`goal_based_agent.py`), `predict_telemetry_ml` (Random Forest / Regresión Lineal / Regresión Logística / K-Means), `get_incursion_forecast` (ARIMA 14d), `recall_site_memory` (`AgentMemory`).
-   - **Acción directa de bajo riesgo (4):** `save_site_memory` (`alerts:write`), `triage_alert` en modo `acknowledge` (`AlertStatus.ASSIGNED`), `create_operational_alert` (`alerts:write`, crea `Alert` real en BD + broadcast WS), `generate_forensic_report` (`reports:write`, genera PDF o Excel real con hash SHA-256 mediante `persist_report()`).
+   - **Acción directa de bajo riesgo (5):** `save_site_memory` (`alerts:write`), `triage_alert` en modo `acknowledge` (`AlertStatus.ASSIGNED`), `create_operational_alert` (`alerts:write`, crea `Alert` real en BD + broadcast WS), `trigger_simulation_scenario` (`alerts:write`, inyecta escenarios tácticos realistas en PostgreSQL + WebSocket cuando se solicita simular/probar incidentes), `generate_forensic_report` (`reports:write`, genera PDF o Excel real con hash SHA-256 mediante `persist_report()`).
    - **Acción de alto impacto con Autonomía Dual (`supervised` = HITL / `autonomous` = ejecución automática, 5 herramientas / modos):** `triage_alert` (`escalate` o `mark_false_positive_bird`), `create_temp_geofence` (`zones:write`, polígono octagonal `[AGENTE TEMP]` en BD + `zone_update` por WebSocket), `resolve_detection` (`detections:write`, marca detección `resolved`/`discarded` + `detection_new` WS), `update_sensor_status` (`sensors:write`, cambia sensor a `active`/`maintenance`/`calibrating`/`inactive` + `sensor_update` WS), `dispatch_soar_event` (`alerts:write`, publicación AMQP RabbitMQ `aio-pika` con timeout 2 s + webhook n8n + WebSocket).
    - *(Regla anti-alucinación estricta: cuando la BD está vacía, el agente inspecciona `list_active_detections` / `list_open_alerts` y reporta `0` registros reales sin fabricar IDs, coordenadas ni telemetría.)*
 3. **Memoria Dual + Migración Segura de Esquema:**
@@ -99,7 +99,7 @@ Cuando `AGENT_PROACTIVE_ENABLED=True`, tanto el ingreso de detecciones `CRITICAL
 
 ### 4.2 Servidor MCP JSON-RPC 2.0 (`POST /api/v1/agent/mcp`, `mcp_server.py`)
 Implementa las **3 capacidades oficiales de MCP (`2024-11-05`)**:
-- **Tools (`tools/list`, `tools/call`):** expone las **18 herramientas** de lectura BD real y acción/HITL o autónoma con verificación RBAC.
+- **Tools (`tools/list`, `tools/call`):** expone las **19 herramientas** de lectura BD real, simulación operativa y acción/HITL o autónoma con verificación RBAC.
 - **Resources (`resources/list`, `resources/read`):** expone `aeroguard://knowledge/*.md` (protegido contra *path traversal* `..`), `aeroguard://zones/active`, `aeroguard://traces/recent` y `aeroguard://memory/site`.
 - **Prompts (`prompts/list`, `prompts/get`):** expone las plantillas operativas `triage_critical_intrusion`, `shift_briefing` y `false_positive_audit`.
 
@@ -130,17 +130,11 @@ Evalúa **24 casos** repartidos en **8 categorías** (3 por categoría) sobre SQ
 7. `real_db_grounding` (`DB-01..03`): honestidad ante BD vacía sin inventar datos, inspección real de intrusión Palonegro con geocerca sobre coordenadas BD, y auditoría de falso positivo aviar en BD.
 8. `operational_autonomy` (`OPS-01..03`): creación directa de alerta operativa (`create_operational_alert`), RBAC `detections:write`/`sensors:write` + HITL supervisado, y auto-ejecución en modo `autonomous` con registro en `AuditLog`.
 
-### 6.2 Centro de Mando Operativo en Dashboard UI (`dashboard.view.js` + `dashboard.viewmodel.js` + `api.service.js`)
-Todo el renderizado usa exclusivamente `document.createElement()` y `.textContent` (cero `innerHTML` sobre datos externos):
-- **Barra del Simulador Operativo en Vivo (`#simulation-control-bar`):** botones `Inicializar Sensores/Zonas`, selector de los 4 escenarios tácticos, `Inyectar Escenario`, `Stream En Vivo` y `Limpiar Incidentes`.
-- **Selector de Autonomía Dual + Sesión:** badge `#agent-autonomy-badge` (`SUPERVISADO (HITL)` / `AUTÓNOMO TOTAL`), botón admin `#btn-agent-autonomy-toggle`, hilo multi-turno `#agent-chat-thread` y `#btn-agent-new-session`.
-- **4 acciones rápidas sobre datos reales (1 clic):** `Analizar Amenazas BD`, `Auditar Aves BD`, `Briefing Turno` y `Prompt Injection`.
-- **Controles en vivo:** `Respuesta Proactiva` (`/proactive/simulate`) y `Eval 24 casos` (`/eval/run`).
-- **Chips de impacto (`#agent-action-impact`):** resumen visual de acciones auto-ejecutadas, pendientes HITL y artefactos generados.
-- **Tracing Visual (`#agent-res-spans`):** barras horizontales proporcionales en ms diferenciando nodos LangGraph vs herramientas (`tool:*`) y bloqueos.
-- **Descarga forense autenticada (`#agent-res-artifacts`):** botón de descarga Bearer para PDF/Excel con prefijo `SHA-256`.
-- **Bandeja HITL (`#agent-hitl-actions`):** botones `Aprobar` / `Rechazar` con recarga automática de zonas, detecciones, alertas y sensores en Leaflet.
-- **Memoria de largo plazo (`#agent-memory-list`) y puntaje Eval (`#agent-eval-summary`)**, actualizados vía WebSocket (`agent_proactive_alert`, `agent_action_update`, `agent_autonomy_update`, `zone_update`).
+### 6.2 Centro Agéntico IA Dedicado (`#/agent`) y Reactividad Global Multi-Vista
+Todo el renderizado agéntico usa exclusivamente `document.createElement()` y `.textContent` (cero `innerHTML` sobre datos dinámicos):
+- **Apartado propio `#/agent` (`agent.view.js` + `agent.viewmodel.js`):** interfaz dividida con conversación rica multi-turno (herramientas invocadas, tarjetas de evidencia ejecutable `ui_effects.action_proofs`, botones inline HITL `Aprobar y Ejecutar` / `Rechazar`, selector de sesiones y conmutador de Autonomía Dual) frente a un panel en vivo con **mapa Leaflet**, bandeja completa de acciones, gestor de memoria de largo plazo y Eval Suite + catálogo MCP.
+- **Reactividad en toda la SPA (`app.js`, `zones.view.js`, `alerts.view.js`, `sensors.view.js`, `detections.view.js`, `dashboard.viewmodel.js`):** indicador global interactivo `#topbar-agent-pill` con badge de propuestas pendientes en la barra superior, notificaciones globales WebSocket (`agent_action_update`, `agent_proactive_alert`, `agent_autonomy_update`), recarga automática en Zonas/Alertas/Sensores/Detecciones y enfoque automático del mapa (`flyTo` sobre `ui_effects.focus_coords`).
+- **Panel compacto en Dashboard:** conserva el acceso rápido (`#btn-open-agent-workspace`), barra `#simulation-control-bar`, chips `#agent-action-impact`, barras de *spans* `#agent-res-spans`, descarga forense SHA-256 y Eval Suite de 24 casos.
 
 ---
 

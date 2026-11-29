@@ -67,7 +67,14 @@ export class DetectionsViewModel {
         this.renderCount();
       }
     });
-    this._unsub.push(unsub2);
+    const unsub3 = WebSocketService.on('agent_action_update', async (data) => {
+      if (data?.action_type === 'resolve_detection') {
+        await this.load();
+        this.renderTable();
+        this.renderCount();
+      }
+    });
+    this._unsub.push(unsub2, unsub3);
   }
 
   async load() {

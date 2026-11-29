@@ -4,7 +4,7 @@ import { escapeHtml } from './utils/html.js';
  * Sistema de routing SPA + gestión de la sesión + toasts
  */
 
-import { AuthService, WebSocketService } from './services/api.service.js';
+import { AuthService, WebSocketService, AgentService } from './services/api.service.js';
 
 // ============================================================
 // Toast Notifications
@@ -224,6 +224,11 @@ export const Layout = {
                 ${WebSocketService.isConnected() !== false ? 'En vivo' : 'Desconectado'}
               </span>
             </div>
+            <button class="topbar-agent-pill" id="topbar-agent-pill" type="button" title="Abrir Centro Agéntico IA">
+              <span id="topbar-agent-mode-dot" class="status-dot status-online"></span>
+              <span id="topbar-agent-text">🤖 Agente: SUPERVISADO</span>
+              <span class="agent-pill-count hidden" id="topbar-agent-pending">0</span>
+            </button>
             <button class="topbar-btn" id="alerts-btn" aria-label="Ver alertas" title="Alertas activas">
               🔔
               <span class="notification-badge hidden" id="alert-count-badge">0</span>
@@ -258,6 +263,7 @@ export const Layout = {
     const all = {
       main: [
         { id: 'dashboard',   path: '#/dashboard',   icon: '📊', label: 'Dashboard',    roles: ['admin','operator','analyst'] },
+        { id: 'agent',       path: '#/agent',       icon: '🤖', label: 'Agente IA',    roles: ['admin','operator','analyst'], badge: null },
         { id: 'detections',  path: '#/detections',  icon: '🎯', label: 'Detecciones',  roles: ['admin','operator','analyst'] },
         { id: 'alerts',      path: '#/alerts',      icon: '🔔', label: 'Alertas',      roles: ['admin','operator','analyst'], badge: null },
         { id: 'trajectory',  path: '#/trajectory',  icon: '🛤️', label: 'Trayectorias', roles: ['admin','operator','analyst'] },
@@ -494,8 +500,115 @@ export const Layout = {
       window.location.hash = '#/alerts';
     });
 
+    // Global Agent IA button
+    document.getElementById('topbar-agent-pill')?.addEventListener('click', () => {
+      window.location.hash = '#/agent';
+    });
+
+    this._bindGlobalAgentEvents();
+    this.refreshAgentBadge();
+
     // Synchronize current realtime status immediately on view mount
     this.updateWsStatus(WebSocketService.isConnected() !== false);
+  },
+
+  _agentEventsBound: false,
+  _lastAgentMode: 'supervised',
+  _lastAgentPending: 0,
+
+  _bindGlobalAgentEvents() {
+    if (this._agentEventsBound || typeof WebSocketService === 'undefined' || typeof WebSocketService.on !== 'function') {
+      return;
+    }
+    this._agentEventsBound = true;
+
+    WebSocketService.on('agent_proactive_alert', (data) => {
+      const pending = Array.isArray(data?.proposed_actions) ? data.proposed_actions.length : 0;
+      const mode = data?.autonomy_mode || this._lastAgentMode;
+      this.refreshAgentBadge(mode);
+      const droneLabel = String(data?.drone_id || 'UAV');
+      if (window.location?.hash?.startsWith('#/agent') === false) {
+        Toast.warn(`🤖 Agente IA analizó incursión ${droneLabel}${pending ? ` (${pending} HITL pendiente)` : ''}`);
+      }
+      if (typeof window !== 'undefined' && typeof CustomEvent !== 'undefined') {
+        window.dispatchEvent(new CustomEvent('aeroguard:agent-effect', { detail: { type: 'proactive', data } }));
+      }
+    });
+
+    WebSocketService.on('agent_action_update', (data) => {
+      const done = data?.action?.status === 'executed' || data?.status === 'executed' || data?.result?.executed === true || Boolean(data?.autonomous);
+      const actType = String(data?.action_type || 'accion');
+      this.refreshAgentBadge(data?.autonomous ? 'autonomous' : undefined);
+      if (window.location?.hash?.startsWith('#/agent') === false) {
+        if (done) {
+          Toast.success(`🤖 Agente ejecutó: ${actType.replaceAll('_', ' ')}`);
+        } else if (data?.action?.status === 'pending_approval') {
+          Toast.info(`⏳ Nueva propuesta HITL del Agente: ${actType.replaceAll('_', ' ')}`);
+        }
+      }
+      if (typeof window !== 'undefined' && typeof CustomEvent !== 'undefined') {
+        window.dispatchEvent(new CustomEvent('aeroguard:agent-effect', { detail: { type: 'action', data } }));
+      }
+    });
+
+    WebSocketService.on('agent_autonomy_update', (data) => {
+      if (data?.mode) {
+        this._lastAgentMode = data.mode;
+        this.updateAgentBadge(this._lastAgentPending, data.mode);
+      }
+    });
+  },
+
+  async refreshAgentBadge(overrideMode = undefined) {
+    if (typeof AgentService === 'undefined' || typeof AuthService === 'undefined' || !AuthService.isAuthenticated?.()) {
+      return;
+    }
+    try {
+      const [sumRes, actRes] = await Promise.allSettled([
+        overrideMode ? Promise.resolve({ data: { autonomy_mode: overrideMode } }) : AgentService.getAutonomyMode?.(),
+        AgentService.listActions?.('pending_approval', 25),
+      ]);
+      const mode = overrideMode || sumRes?.value?.data?.autonomy_mode || sumRes?.value?.data?.mode || this._lastAgentMode || 'supervised';
+      const pending = Array.isArray(actRes?.value?.data) ? actRes.value.data.length : this._lastAgentPending;
+      this.updateAgentBadge(pending, mode);
+    } catch {
+      // Silencioso si el backend aún no responde o está en vista pública
+    }
+  },
+
+  updateAgentBadge(pendingCount = 0, autonomyMode = undefined) {
+    if (autonomyMode) this._lastAgentMode = autonomyMode;
+    this._lastAgentPending = Number(pendingCount) || 0;
+    const mode = String(this._lastAgentMode || 'supervised').toLowerCase();
+
+    const pillText = document.getElementById('topbar-agent-text');
+    const pillDot = document.getElementById('topbar-agent-mode-dot');
+    const pillCount = document.getElementById('topbar-agent-pending');
+    const navBadge = document.getElementById('badge-agent');
+
+    if (pillText) {
+      pillText.textContent = mode === 'autonomous' ? '🤖 Agente: AUTÓNOMO' : '🤖 Agente: SUPERVISADO';
+    }
+    if (pillDot) {
+      pillDot.className = `status-dot ${mode === 'autonomous' ? 'status-warning' : 'status-online'}`;
+    }
+    if (pillCount) {
+      if (this._lastAgentPending > 0) {
+        pillCount.textContent = this._lastAgentPending > 99 ? '99+' : String(this._lastAgentPending);
+        pillCount.classList?.remove('hidden');
+      } else {
+        pillCount.classList?.add('hidden');
+      }
+    }
+    if (navBadge) {
+      if (this._lastAgentPending > 0) {
+        navBadge.textContent = this._lastAgentPending > 99 ? '99+' : String(this._lastAgentPending);
+        navBadge.style.display = 'inline-flex';
+      } else {
+        navBadge.textContent = '';
+        navBadge.style.display = 'none';
+      }
+    }
   },
 
   updateWsStatus(statusInfo, meta = {}) {

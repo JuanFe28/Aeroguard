@@ -25,7 +25,14 @@ class SensorsViewModel {
       this.renderGrid();
       this.renderStats();
     });
-    this._unsub.push(unsub);
+    const unsubAgent = WebSocketService.on('agent_action_update', async (data) => {
+      if (data?.action_type === 'update_sensor_status') {
+        await this.load();
+        this.renderGrid();
+        this.renderStats();
+      }
+    });
+    this._unsub.push(unsub, unsubAgent);
   }
 
   async load() {
@@ -145,9 +152,21 @@ class SensorsViewModel {
       return;
     }
     container.innerHTML = this.state.sensors.map(s => {
-      const statusColors = { active: 'var(--success)', inactive: 'var(--neutral)', error: 'var(--danger)' };
-      const statusLabels = { active: 'En línea', inactive: 'Inactivo', error: 'Error' };
-      const dotClass     = s.status === 'active' ? 'status-online' : s.status === 'error' ? 'status-danger' : 'status-offline';
+      const statusColors = {
+        active: 'var(--success)',
+        inactive: 'var(--neutral)',
+        error: 'var(--danger)',
+        maintenance: 'var(--warning)',
+        calibrating: 'var(--brand-primary)',
+      };
+      const statusLabels = {
+        active: 'En línea',
+        inactive: 'Inactivo',
+        error: 'Error',
+        maintenance: 'Mantenimiento',
+        calibrating: 'Calibrando',
+      };
+      const dotClass = s.status === 'active' ? 'status-online' : s.status === 'error' ? 'status-danger' : 'status-offline';
       return `
         <div class="card" style="position:relative;overflow:hidden" role="article" aria-label="Sensor: ${escapeHtml(s.name)}">
           <div style="position:absolute;top:0;left:0;right:0;height:3px;background:${statusColors[s.status] || 'var(--neutral)'}"></div>

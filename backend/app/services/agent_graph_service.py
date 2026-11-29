@@ -310,40 +310,72 @@ def _deterministic_plan_step(state: AgentGraphState) -> tuple[list[dict[str, Any
     # Iteración 0: recolección de evidencia real en BD y herramientas analíticas (lectura)
     if iteration == 0:
         calls: list[dict[str, Any]] = []
+        wants_sim_inject = (
+            (not telemetry)
+            and (not proactive)
+            and ("trigger_simulation_scenario" not in already_called)
+            and bool(
+                re.search(
+                    r"\b(inyecta|inyectar|simula|simular|escenario|prueba\s+con\s+un\s+dron|genera\s+un\s+dron)\b",
+                    q_norm,
+                )
+                and any(
+                    k in q_norm
+                    for k in ("dron", "intrusion", "palonegro", "ave", "utm", "oleada", "escenario", "incidente")
+                )
+            )
+        )
+        if wants_sim_inject:
+            if "ave" in q_norm or "falso positivo" in q_norm:
+                sim_id = "bird_false_positive"
+            elif "utm" in q_norm or "autorizad" in q_norm:
+                sim_id = "authorized_utm_flight"
+            elif "oleada" in q_norm or "multi" in q_norm:
+                sim_id = "multi_threat_wave"
+            else:
+                sim_id = "critical_airport_intrusion"
+            calls.append({"id": "det_sim_inject", "name": "trigger_simulation_scenario", "arguments": {"scenario_id": sim_id}})
+
         if "get_operational_snapshot" not in already_called:
             calls.append({"id": "det_snap", "name": "get_operational_snapshot", "arguments": {}})
 
         if (state.get("long_term_memories") or any(k in q_norm for k in ("memoria", "recuerda", "excepcion", "sitio", "historico"))) and "recall_site_memory" not in already_called:
             calls.append({"id": "det_mem_read", "name": "recall_site_memory", "arguments": {"query": state.get("query", ""), "limit": 5}})
 
-        wants_db_detections = (not telemetry) and any(
-            k in q_norm
-            for k in (
-                "deteccion", "dron", "amenaza", "incidente", "briefing", "turno",
-                "estado", "operativ", "activ", "ave", "pajaro", "falso positivo",
-                "geocerca", "perimetro", "resuelve", "resolver", "descarta",
-                "inspecciona", "analiza", "critica", "vuelo", "intrus",
+        wants_db_detections = wants_sim_inject or (
+            (not telemetry)
+            and any(
+                k in q_norm
+                for k in (
+                    "deteccion", "dron", "amenaza", "incidente", "briefing", "turno",
+                    "estado", "operativ", "activ", "ave", "pajaro", "falso positivo",
+                    "geocerca", "perimetro", "resuelve", "resolver", "descarta",
+                    "inspecciona", "analiza", "critica", "vuelo", "intrus",
+                )
             )
         )
         if (wants_db_detections or proactive or "detecciones activas" in q_norm) and "list_active_detections" not in already_called:
             calls.append({"id": "det_list_det", "name": "list_active_detections", "arguments": {"limit": 10}})
 
-        wants_inspect = (not telemetry) and (
-            proactive
-            or any(
-                k in q_norm
-                for k in (
-                    "amenaza", "deteccion", "incidente", "briefing", "turno",
-                    "ave", "pajaro", "falso positivo", "geocerca", "perimetro",
-                    "resuelve", "resolver", "descarta", "inspecciona", "analiza",
-                    "critica", "intrus",
+        wants_inspect = wants_sim_inject or (
+            (not telemetry)
+            and (
+                proactive
+                or any(
+                    k in q_norm
+                    for k in (
+                        "amenaza", "deteccion", "incidente", "briefing", "turno",
+                        "ave", "pajaro", "falso positivo", "geocerca", "perimetro",
+                        "resuelve", "resolver", "descarta", "inspecciona", "analiza",
+                        "critica", "intrus",
+                    )
                 )
             )
         )
         if wants_inspect and "inspect_detection_full" not in already_called:
             calls.append({"id": "det_inspect", "name": "inspect_detection_full", "arguments": {}})
 
-        wants_alerts_read = proactive or any(
+        wants_alerts_read = wants_sim_inject or proactive or any(
             k in q_norm
             for k in (
                 "alerta", "briefing", "turno", "estado", "operativ", "incidente",
@@ -849,14 +881,16 @@ def _parse_json_or_wrap(raw_text: str, state: AgentGraphState) -> dict[str, Any]
 def _build_initial_llm_messages(state: AgentGraphState) -> list[dict[str, Any]]:
     system_prompt = (
         "Eres el Agente Táctico Defensivo de AeroGuard C-UAS. "
-        "Dispones de 18 herramientas reales sobre PostgreSQL/PostGIS, ML, ARIMA, memoria de largo plazo, RAG y acciones operativas: "
+        "Dispones de 19 herramientas reales sobre PostgreSQL/PostGIS, ML, ARIMA, memoria de largo plazo, RAG y acciones operativas: "
         "consulta siempre datos reales con list_active_detections, list_open_alerts, list_sensors_health e inspect_detection_full "
         "antes de emitir un diagnóstico o actuar. "
         "REGLA ANTI-ALUCINACIÓN ESTRICTA: NUNCA inventes detecciones, coordenadas, telemetría, IDs ni alertas; si la BD tiene 0 "
         "registros activos, infórmalo explícitamente sin fabricar cifras. "
+        "REGLA DE ACCIÓN REAL: Cuando el operador pida ejecutar una acción (crear alerta, proponer/crear geocerca temporal, "
+        "cambiar estado de sensor, resolver detección, generar reporte PDF/Excel, guardar memoria o simular un escenario con "
+        "trigger_simulation_scenario), DEBES invocar la herramienta correspondiente — nunca te limites a describir en texto lo que harías. "
         "Según el modo de autonomía activo (`supervised` = HITL obligatorio para acciones de alto impacto; `autonomous` = ejecución automática "
-        "auditada manteniendo RBAC), puedes ejecutar triaje de alertas, crear alertas operativas, proponer/crear geocercas temporales, "
-        "resolver detecciones, actualizar estado de sensores, generar reportes forenses PDF/Excel o despachar SOAR. "
+        "auditada manteniendo RBAC), las mutaciones quedan persistidas en BD y reflejadas en toda la interfaz web. "
         "Usa únicamente hechos observados en herramientas y citas RAG. Prohibido recomendar jamming, inhibición RF o derribo. "
         "Cuando termines de llamar herramientas, responde en JSON con las claves: "
         "summary, recommended_action, priority (NORMAL|MEDIUM|HIGH|CRITICAL|INDETERMINATE), confidence_note, citations."
@@ -1088,6 +1122,7 @@ async def _node_execute_tools(state: AgentGraphState, config: RunnableConfig) ->
         "create_operational_alert",
         "resolve_detection",
         "update_sensor_status",
+        "trigger_simulation_scenario",
     }
 
     for call in pending:
@@ -1488,7 +1523,186 @@ class AgentGraphService:
                 "total_latency_ms": final_state.get("total_latency_ms") or 0.0,
                 "estimated_tokens": final_state.get("estimated_tokens") or 0,
             },
+            "ui_effects": _compute_ui_effects(final_state),
         }
+
+
+def _compute_ui_effects(state: Mapping[str, Any]) -> dict[str, Any]:
+    """Calcula efectos observables en UI (foco de mapa, vistas a refrescar y tarjetas de evidencia)."""
+    executed = list(state.get("executed_actions") or [])
+    proposed = list(state.get("proposed_actions") or [])
+    artifacts = list(state.get("artifacts") or [])
+    memory_saved = list(state.get("memory_saved") or [])
+    tool_outputs = state.get("tool_outputs") or {}
+
+    focus_coords: Optional[dict[str, Any]] = None
+    for act in executed + proposed:
+        if act.get("action_type") == "create_temp_geofence":
+            pl = act.get("payload") or {}
+            if pl.get("latitude") is not None and pl.get("longitude") is not None:
+                focus_coords = {
+                    "latitude": float(pl["latitude"]),
+                    "longitude": float(pl["longitude"]),
+                    "zoom": 14,
+                    "label": str(pl.get("name") or "Geocerca Temporal"),
+                }
+                break
+
+    if focus_coords is None:
+        sim_out = tool_outputs.get("trigger_simulation_scenario") or {}
+        sim_dets = sim_out.get("detections_created") or []
+        if isinstance(sim_dets, list) and sim_dets and isinstance(sim_dets[0], Mapping):
+            d0 = sim_dets[0]
+            if d0.get("latitude") is not None and d0.get("longitude") is not None:
+                focus_coords = {
+                    "latitude": float(d0["latitude"]),
+                    "longitude": float(d0["longitude"]),
+                    "zoom": 14,
+                    "label": f"Escenario {sim_out.get('scenario', 'simulado')}",
+                }
+
+    if focus_coords is None:
+        insp = tool_outputs.get("inspect_detection_full") or {}
+        d = insp.get("detection") if isinstance(insp.get("detection"), Mapping) else None
+        if d and d.get("latitude") is not None and d.get("longitude") is not None:
+            focus_coords = {
+                "latitude": float(d["latitude"]),
+                "longitude": float(d["longitude"]),
+                "zoom": 14,
+                "label": f"DET-{str(d.get('id', ''))[:8]}",
+            }
+
+    if focus_coords is None:
+        det_list = tool_outputs.get("list_active_detections") or {}
+        rows = det_list.get("detections") or []
+        if isinstance(rows, list) and rows and isinstance(rows[0], Mapping):
+            d0 = rows[0]
+            if d0.get("latitude") is not None and d0.get("longitude") is not None:
+                focus_coords = {
+                    "latitude": float(d0["latitude"]),
+                    "longitude": float(d0["longitude"]),
+                    "zoom": 13,
+                    "label": f"DET-{str(d0.get('id', ''))[:8]}",
+                }
+
+    if focus_coords is None:
+        tel = state.get("telemetry")
+        if isinstance(tel, Mapping) and tel.get("latitude") is not None and tel.get("longitude") is not None:
+            focus_coords = {
+                "latitude": float(tel["latitude"]),
+                "longitude": float(tel["longitude"]),
+                "zoom": 14,
+                "label": str(tel.get("drone_id") or "Telemetría"),
+            }
+
+    route_map = {
+        "create_temp_geofence": "#/zones",
+        "create_operational_alert": "#/alerts",
+        "triage_alert": "#/alerts",
+        "resolve_detection": "#/detections",
+        "update_sensor_status": "#/sensors",
+        "trigger_simulation_scenario": "#/detections",
+    }
+    target_map = {
+        "create_temp_geofence": ["zones"],
+        "create_operational_alert": ["alerts"],
+        "triage_alert": ["alerts"],
+        "resolve_detection": ["detections"],
+        "update_sensor_status": ["sensors"],
+        "trigger_simulation_scenario": ["detections", "alerts", "sensors", "zones"],
+    }
+    title_map = {
+        "create_temp_geofence": "Geocerca temporal aplicada en PostGIS",
+        "create_operational_alert": "Alerta operativa registrada en BD",
+        "triage_alert": "Triaje de alerta aplicado",
+        "resolve_detection": "Detección actualizada en BD",
+        "update_sensor_status": "Estado de sensor actualizado",
+        "dispatch_soar_event": "Evento SOAR despachado (RabbitMQ/n8n)",
+        "trigger_simulation_scenario": "Escenario táctico simulado en BD",
+    }
+
+    refresh_targets: list[str] = []
+    def _add_refresh(name: str) -> None:
+        if name not in refresh_targets:
+            refresh_targets.append(name)
+
+    action_proofs: list[dict[str, Any]] = []
+    for e in executed:
+        atype = str(e.get("action_type") or "accion")
+        for rt in target_map.get(atype, []):
+            _add_refresh(rt)
+        res_obj = e.get("result") if isinstance(e.get("result"), Mapping) else {}
+        detail = str(e.get("summary") or "")
+        if atype == "trigger_simulation_scenario":
+            dc = len(res_obj.get("detections_created") or [])
+            ac = len(res_obj.get("alerts_created") or [])
+            detail = f"{res_obj.get('scenario', 'escenario')}: {dc} det. / {ac} alertas en PostgreSQL"
+        action_proofs.append(
+            {
+                "kind": "executed",
+                "action_type": atype,
+                "title": title_map.get(atype, f"Acción ejecutada: {atype}"),
+                "detail": detail[:180],
+                "target_route": route_map.get(atype),
+                "coords": focus_coords if atype in {"create_temp_geofence", "trigger_simulation_scenario"} else None,
+            }
+        )
+
+    for p in proposed:
+        atype = str(p.get("action_type") or "accion")
+        action_proofs.append(
+            {
+                "kind": "proposed",
+                "id": p.get("id"),
+                "action_type": atype,
+                "title": f"Pendiente HITL: {atype}",
+                "detail": str(p.get("summary") or "")[:180],
+                "target_route": route_map.get(atype),
+                "coords": focus_coords if atype == "create_temp_geofence" else None,
+            }
+        )
+
+    for art in artifacts:
+        _add_refresh("reports")
+        action_proofs.append(
+            {
+                "kind": "artifact",
+                "action_type": "generate_forensic_report",
+                "title": f"Reporte {str(art.get('format', 'pdf')).upper()} generado",
+                "detail": f"SHA-256: {str(art.get('sha256', ''))[:16]}...",
+                "file_url": art.get("file_url"),
+                "target_route": "#/reports",
+            }
+        )
+
+    for mkey in memory_saved:
+        _add_refresh("memory")
+        action_proofs.append(
+            {
+                "kind": "memory",
+                "action_type": "save_site_memory",
+                "title": "Memoria operativa persistida",
+                "detail": str(mkey),
+                "target_route": "#/agent",
+            }
+        )
+
+    hint_order = ["zones", "alerts", "sensors", "detections", "reports"]
+    hint_routes = {
+        "zones": "#/zones",
+        "alerts": "#/alerts",
+        "sensors": "#/sensors",
+        "detections": "#/detections",
+        "reports": "#/reports",
+    }
+    navigate_hint = next((hint_routes[t] for t in hint_order if t in refresh_targets), None)
+
+    return {
+        "focus_coords": focus_coords,
+        "refresh_targets": refresh_targets,
+        "navigate_hint": navigate_hint,
+        "action_proofs": action_proofs,
+    }
 
 
 agent_graph_service = AgentGraphService()

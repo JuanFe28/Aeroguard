@@ -312,6 +312,7 @@ export class DashboardView {
             <div class="card-subtitle" style="font-size:11px" id="agent-llmops-summary">Qdrant RAG · 18 herramientas · Guardrails IN/OUT</div>
           </div>
           <div style="display:flex;align-items:center;gap:4px;flex-wrap:wrap">
+            <a href="#/agent" class="btn btn-primary btn-sm" id="btn-open-agent-workspace" style="font-size:9px;padding:2px 8px">Abrir Centro Agéntico</a>
             <span class="badge badge-info" id="agent-autonomy-badge" style="font-size:9px">SUPERVISADO (HITL)</span>
             <button type="button" class="btn btn-secondary btn-sm" id="btn-agent-autonomy-toggle" style="font-size:9px;padding:2px 6px" title="Alternar entre Supervisado (HITL) y Autónomo Total (solo Admin)">Cambiar Modo</button>
             <span class="badge badge-info" id="agent-guardrail-badge" style="font-size:10px">LISTO</span>

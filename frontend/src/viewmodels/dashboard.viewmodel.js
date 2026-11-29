@@ -1304,6 +1304,10 @@ export class DashboardViewModel {
           await this._loadAgentMonitor();
           this._renderAgentMonitor();
         }
+        const fc = res.data.ui_effects?.focus_coords;
+        if (fc && this._map && Number.isFinite(fc.latitude) && Number.isFinite(fc.longitude)) {
+          this._map.flyTo([fc.latitude, fc.longitude], fc.zoom || 14, { duration: 0.8 });
+        }
         if (res.data.guardrails?.input_passed === false || res.data.guardrails?.output_passed === false) {
           Toast.error('Guardrail activado en consulta agéntica.');
         } else {

@@ -37,7 +37,14 @@ export class AlertsViewModel {
       this.renderStats();
       this.renderList();
     });
-    this._unsub.push(unsub);
+    const unsubAgent = WebSocketService.on('agent_action_update', async (data) => {
+      if (data?.action_type === 'triage_alert' || data?.action_type === 'create_operational_alert') {
+        await this.load();
+        this.renderStats();
+        this.renderList();
+      }
+    });
+    this._unsub.push(unsub, unsubAgent);
   }
 
   async load() {

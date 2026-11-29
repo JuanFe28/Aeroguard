@@ -6,6 +6,7 @@
 import { Router } from './app.js';
 import { LoginView, ResetPasswordView } from './views/login.view.js';
 import { DashboardView }      from './views/dashboard.view.js';
+import { AgentView }          from './views/agent.view.js';
 import { DetectionsView }     from './views/detections.view.js';
 import { AlertsView }         from './views/alerts.view.js';
 import { ZonesView }          from './views/zones.view.js';
@@ -26,6 +27,7 @@ router
   .register('#/login',            () => new LoginView())
   .register('#/reset-password',    () => new ResetPasswordView())
   .register('#/dashboard',        () => new DashboardView(),       ['admin', 'operator', 'analyst'])
+  .register('#/agent',            () => new AgentView(),           ['admin', 'operator', 'analyst'])
   .register('#/detections',       () => new DetectionsView(),      ['admin', 'operator', 'analyst'])
   .register('#/alerts',           () => new AlertsView(),          ['admin', 'operator', 'analyst'])
   .register('#/zones',            () => new ZonesView(),           ['admin', 'operator', 'analyst'])

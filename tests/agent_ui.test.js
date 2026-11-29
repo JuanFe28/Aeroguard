@@ -35,6 +35,7 @@ globalThis.document = {
 };
 
 const { DashboardViewModel } = await import('../frontend/src/viewmodels/dashboard.viewmodel.js');
+const { AgentWorkspaceViewModel } = await import('../frontend/src/viewmodels/agent.viewmodel.js');
 
 test('renderiza respuesta agéntica LangGraph, citas RAG y herramientas sin HTML arbitrario', () => {
   const vm = new DashboardViewModel();
@@ -225,4 +226,70 @@ test('renderiza modo de autonomía dual, hilo conversacional e impacto real sin 
   assert.equal(element('agent-action-impact').children.length, 2);
   assert.match(element('agent-action-impact').children[0].textContent, /EJECUTADO: create_temp_geofence \(agente-autonomo\)/);
   assert.match(element('agent-action-impact').children[1].textContent, /REPORTE: PDF/);
+});
+
+test('AgentWorkspaceViewModel renderiza centro agéntico con pruebas de acción, HITL, foco mapa y sin XSS', () => {
+  const vm = new AgentWorkspaceViewModel();
+  let flewTo = null;
+  vm._map = {
+    flyTo(coords, zoom) {
+      flewTo = { coords, zoom };
+    },
+  };
+  vm.state.autonomyMode = 'supervised';
+  vm.state.mcpTools = Array.from({ length: 19 }, (_, idx) => ({ name: `tool_${idx}`, description: 'ok' }));
+  vm.state.actions = [
+    { id: 'act-1', action_type: 'create_temp_geofence', status: 'pending_approval', summary: 'Geocerca Palonegro' },
+  ];
+  vm.state.memories = [
+    { id: 'mem-1', category: 'site_fact', key: 'palonegro', content: 'Sector torre <img src=x onerror=alert(9)>' },
+  ];
+  vm.state.messages.push({ role: 'user', text: 'Simula dron <script>alert(1)</script>', timestamp: '13:45' });
+  vm._pushAgentResponseMessage({
+    provider: 'gemini',
+    engine: 'langgraph',
+    autonomy_mode: 'supervised',
+    iterations: 2,
+    telemetry_trace: { total_latency_ms: 88.4, spans: [] },
+    tools_called: ['trigger_simulation_scenario', 'inspect_detection_full', 'create_temp_geofence'],
+    output: {
+      summary: 'Escenario simulado y geocerca propuesta sobre Palonegro.',
+      recommended_action: 'APROBACION_HUMANA_REQUERIDA',
+      priority: 'CRITICAL',
+    },
+    executed_actions: [
+      { action_type: 'trigger_simulation_scenario', summary: 'Palonegro activo' },
+    ],
+    proposed_actions: [
+      { id: 'act-1', action_type: 'create_temp_geofence', status: 'pending_approval', summary: 'Geocerca 400 m <svg onload=alert(3)>' },
+    ],
+    ui_effects: {
+      focus_coords: { latitude: 7.1241, longitude: -73.1848, zoom: 14, label: 'Palonegro' },
+      action_proofs: [
+        {
+          kind: 'executed',
+          action_type: 'trigger_simulation_scenario',
+          title: 'Escenario táctico simulado en BD',
+          detail: 'critical_airport_intrusion: 1 det. / 1 alertas',
+          target_route: '#/detections',
+          coords: { latitude: 7.1241, longitude: -73.1848, zoom: 14, label: 'Palonegro' },
+        },
+      ],
+    },
+  });
+
+  vm.renderAll();
+  const fc = vm.state.messages[1].ui_effects.focus_coords;
+  vm.focusMapOn(fc.latitude, fc.longitude, fc.zoom, fc.label);
+
+  assert.equal(element('agent-ws-autonomy-badge').textContent, 'SUPERVISADO (HITL)');
+  assert.match(element('agent-ws-llmops').textContent, /19 herramientas reales/);
+  assert.equal(element('agent-ws-messages').children.length, 2);
+  assert.match(element('agent-ws-messages').children[0].textContent, /<script>alert\(1\)<\/script>/);
+  assert.match(element('agent-ws-messages').children[1].textContent, /trigger_simulation_scenario/);
+  assert.equal(element('agent-ws-actions-list').children.length, 1);
+  assert.equal(element('agent-ws-mem-list').children.length, 1);
+  assert.match(element('agent-ws-mem-list').children[0].textContent, /<img src=x onerror=alert\(9\)>/);
+  assert.equal(element('agent-ws-mcp-list').children.length, 19);
+  assert.deepEqual(flewTo, { coords: [7.1241, -73.1848], zoom: 14 });
 });
