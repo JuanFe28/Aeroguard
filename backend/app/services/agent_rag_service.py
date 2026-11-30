@@ -290,8 +290,14 @@ class AgentRagService:
             chunks.extend(_chunk_markdown(md_file))
 
         client = self._get_client()
+        previous_docs = {
+            str((item.get("payload") or {}).get("doc_id", ""))
+            for item in (self._memory_fallback or [])
+            if (item.get("payload") or {}).get("doc_id")
+        }
         self._memory_fallback = []
         valid_ids: set[str] = set()
+        valid_docs: set[str] = set()
         orphan_ids: list[Any] = []
 
         if client is not None and qdrant_models is not None:
@@ -301,6 +307,7 @@ class AgentRagService:
                 vec = self.embedder.embed(f"{ch['section']}\n{ch['section']}\n{ch['content']}")
                 pid = str(uuid.uuid5(uuid.NAMESPACE_URL, f"aeroguard:{ch['doc_id']}"))
                 valid_ids.add(pid)
+                valid_docs.add(str(ch["doc_id"]))
                 points.append(
                     qdrant_models.PointStruct(
                         id=pid,
@@ -340,6 +347,10 @@ class AgentRagService:
             for ch in chunks:
                 vec = self.embedder.embed(f"{ch['section']}\n{ch['section']}\n{ch['content']}")
                 self._memory_fallback.append({"vector": np.asarray(vec, dtype=np.float32), "payload": ch})
+                valid_docs.add(str(ch["doc_id"]))
+            # El backend NumPy reconstruye el índice en cada reindexado; se contabilizan
+            # los documentos que ya no existen para mantener la misma semántica de purga.
+            orphan_ids = sorted(previous_docs - valid_docs)
 
         self._indexed_chunks = len(chunks)
         self._last_indexed_at = datetime.now(timezone.utc).isoformat()

@@ -1151,3 +1151,8 @@ p { color: var(--text-secondary); font-size: var(--font-size-md); }
   .page-content .form-select { max-width: 100%; }
   .modal { padding: 20px; }
 }
+
+/* Navegacion mas legible: evita cortes duros de etiquetas largas */
+.sidebar .nav-item { font-size: 13px; }
+.sidebar .nav-label { text-overflow: ellipsis; white-space: nowrap; }
+

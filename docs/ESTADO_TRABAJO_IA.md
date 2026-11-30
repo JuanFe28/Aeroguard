@@ -27,3 +27,12 @@ Actualizado: 2026-11-30
 4. Corregir P0/P1 encontrados y revisar UI del módulo de agentes.
 5. Escribir `docs/GUIA_EXPOSICION_FINAL.md`, matriz de requisitos y script de arranque.
 6. Commit en rama de entrega y push si el remoto está disponible.
+
+## Cierre 2026-11-30
+- Suite backend final: 220 passed (corrigida la poda RAG en backend NumPy).
+- Suite frontend final: 19 passed; captura Selenium/Edge sin errores de consola JS.
+- UI: guia rapida de 3 pasos, etiquetas de navegacion completas (sidebar 292 px) y textos de latencia sin afirmaciones no verificadas.
+- Inicio reproducible: INICIAR_AEROGUARD.bat (reutiliza .venv y scripts/expo_local.py).
+- Proveedor LLM real: no configurado; modo deterministic verificado. Ollama local disponible para pruebas, no usado en la demo por latencia/calidad.
+- Seguridad: sin claves en Git; acciones sensibles bajo HITL/Kill Switch; demo con datos sinteticos.
+

@@ -662,7 +662,7 @@ async def get_sentinel_summary(db: AsyncSession, limit: int = 20) -> dict[str, A
         "agent_id": "sentinel",
         "name": "Agente 1 · Centinela",
         "classification": "Basado en Objetivos + ML + Reactivo",
-        "execution_mode": "Automático (0 tokens LLM · < 5 ms)",
+        "execution_mode": "Automático determinista (0 tokens LLM · sin latencia de red)",
         "auto_mode": bool(auto_cfg.get("enabled", True)),
         "auto_mode_updated_by": auto_cfg.get("updated_by"),
         "total_evaluated": int(agg[0] or 0),

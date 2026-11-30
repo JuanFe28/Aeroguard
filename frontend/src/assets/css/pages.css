@@ -1029,3 +1029,25 @@
   .agent-chat-panel,
   .agent-live-panel { min-height: 480px; max-height: none; }
 }
+
+/* Guia rapida del centro agentico: reduce carga visual en la exposicion */
+.agent-demo-guide {
+  display: flex;
+  align-items: center;
+  gap: 14px;
+  flex-wrap: wrap;
+  padding: 9px 14px;
+  border: 1px solid rgba(34, 211, 238, 0.28);
+  border-left: 3px solid var(--accent);
+  border-radius: var(--radius-md);
+  background: rgba(34, 211, 238, 0.06);
+  font-size: 12px;
+  color: var(--text-secondary);
+}
+.agent-demo-guide strong { color: var(--accent); font-size: 12px; }
+.agent-demo-guide b { color: var(--text-primary); }
+@media (max-width: 720px) {
+  .agent-demo-guide { gap: 6px; align-items: flex-start; flex-direction: column; }
+  .agent-demo-guide span { line-height: 1.35; }
+}
+

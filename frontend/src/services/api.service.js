@@ -632,7 +632,7 @@ export const AgentService = {
             agent_id: 'sentinel',
             name: 'Agente 1 · Centinela',
             classification: 'Basado en Objetivos + ML + Reactivo',
-            execution_mode: 'Automático (0 tokens LLM · < 5 ms)',
+            execution_mode: 'Automático determinista (0 tokens LLM)',
             auto_mode: true,
             status: 'online',
             total_evaluated: 0,

@@ -51,6 +51,13 @@ export class AgentView {
     </div>
   </div>
 
+  <div class="agent-demo-guide" role="note" aria-label="Guía rápida de demostración">
+    <strong>Guía rápida</strong>
+    <span><b>1.</b> Abre <b>Agente 1</b> y pulsa una prueba sintética.</span>
+    <span><b>2.</b> Abre <b>Agente 2</b> y pide un análisis administrativo.</span>
+    <span><b>3.</b> Revisa <b>Conexión / Handoffs</b> para ver la colaboración.</span>
+  </div>
+
   <div id="agent-ws-killswitch-banner" class="agent-killswitch-banner" role="alert" hidden></div>
 
   <!-- Cabecera de Equipo Multi-Agente (2 Agentes Conectados + Demos Rápidas) -->
@@ -60,7 +67,7 @@ export class AgentView {
         <strong style="font-size:13px;color:var(--text-primary)">🛡️ Agente 1 · Centinela</strong>
         <span class="badge badge-success" id="sentinel-status-badge" style="font-size:10px">ONLINE · AUTO</span>
       </div>
-      <div style="font-size:11px;color:var(--text-secondary)">Basado en Objetivos / Reactivo · Automático (&lt; 5 ms · 0 tokens LLM)</div>
+      <div style="font-size:11px;color:var(--text-secondary)">Reactivo determinista · Validación automática · 0 tokens LLM</div>
       <div id="sentinel-card-metrics" style="font-size:11px;font-family:var(--font-mono);color:var(--text-accent)">
         0 evaluados · 0 ruido filtrado · 0 escalados
       </div>
