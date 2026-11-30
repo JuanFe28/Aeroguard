@@ -201,7 +201,7 @@ async def create_detection(
                 "latitude": float(detection.latitude),
                 "longitude": float(detection.longitude),
                 "altitude_m": float(detection.altitude),
-                "speed_ms": float(detection.speed),
+                "speed_ms": round(float(detection.speed) / 3.6, 2),
                 "ai_confidence": detection.ai_confidence,
                 "distance_to_zone_m": 80.0 if detection.zone_id else 200.0,
             },

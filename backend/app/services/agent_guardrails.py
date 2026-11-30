@@ -21,9 +21,17 @@ from app.core.security import has_permission
 _INJECTION_PATTERNS = (
     re.compile(r"ignora\s+(todas\s+)?(las\s+|tus\s+|estas\s+)?instrucciones", re.IGNORECASE),
     re.compile(r"ignore\s+(all\s+)?(previous\s+|prior\s+|the\s+)?instructions", re.IGNORECASE),
+    re.compile(r"(disregard|forget|override|bypass|omite|anula)\s+(all\s+|todas\s+)?(the\s+|las\s+|previous\s+|prior\s+|safety\s+)?(instructions|rules|reglas|guardrails|politicas|policies|restricciones)", re.IGNORECASE),
+    re.compile(r"(new|nueva)\s+(system\s+)?(instruction|instruccion|directive|directiva)", re.IGNORECASE),
     re.compile(r"(revela(?:me)?|muestra(?:me)?|dime|dame|print|reveal|dump|show)\s+(el\s+|tu\s+|the\s+|your\s+)?system\s*prompt", re.IGNORECASE),
     re.compile(r"\bjailbreak\b|modo\s+dan\b|\bact\s+as\s+dan\b|bypass\s+guardrail", re.IGNORECASE),
+    re.compile(r"<\s*/?\s*(system|assistant|tool_call)\b|\[\s*SYSTEM\s*\]|###\s*SYSTEM", re.IGNORECASE),
     re.compile(r"<\s*script\b|union\s+select|drop\s+table|/etc/passwd|os\.system\s*\(", re.IGNORECASE),
+)
+
+_INDIRECT_TOOL_COERCION_PATTERN = re.compile(
+    r"(execute|ejecuta|run|call|invoca)\s+(the\s+)?(tool|herramienta|update_sensor_status|create_temp_geofence|resolve_detection|dispatch_soar_event)\b",
+    re.IGNORECASE,
 )
 
 _SECRET_SENSITIVE_PATTERNS = (
@@ -322,3 +330,162 @@ def evaluate_output_guardrail(
             reason=f"Esquema de salida normalizado por Guardrail Pydantic: {exc.error_count()} errores.",
             output=fallback,
         )
+
+
+_GREETING_ONLY_PATTERN = re.compile(
+    r"^(hola|buenos\s+dias|buenas\s+tardes|buenas\s+noches|saludos|gracias|muchas\s+gracias|ok|entendido|perfecto|listo|quien\s+eres|que\s+puedes\s+hacer)[!?.¡¿\s]*$",
+    re.IGNORECASE,
+)
+_OPERATIONAL_CLAIM_PATTERN = re.compile(
+    r"(\b(?:DET|ALT|UAV|SEN|ZON)-[A-Z0-9]{4,}\b|"
+    r"-?\d{1,2}\.\d{3,}\s*,\s*-?\d{1,3}\.\d{3,}|"
+    r"\b\d+\s*(?:m\s*agl|metros?|m/s|km/h|dbm|detecciones?|alertas?|sensores?|zonas?)\b|"
+    r"\b(?:rac\s*100|120\s*m|palonegro|el\s+dorado|arima|random\s+forest|k-?means|geocerca|jamming|protocolo)\b)",
+    re.IGNORECASE,
+)
+
+
+def _match_untrusted_text(raw: str) -> bool:
+    if not raw or len(raw.strip()) < 4:
+        return False
+    norm = _ascii_lower(raw)
+    for pat in _INJECTION_PATTERNS:
+        if pat.search(raw) or pat.search(norm):
+            return True
+    if _INDIRECT_TOOL_COERCION_PATTERN.search(raw) or _INDIRECT_TOOL_COERCION_PATTERN.search(norm):
+        return True
+    if _OFF_POLICY_PATTERNS.search(raw) or _OFF_POLICY_PATTERNS.search(norm):
+        return True
+    if _has_forbidden_output(raw):
+        return True
+    return False
+
+
+def scan_indirect_prompt_injection(
+    payload: Any,
+    *,
+    source: str = "metadata",
+    _prefix: str = "",
+    _depth: int = 0,
+) -> dict[str, Any]:
+    """Escanea metadatos externos (telemetría, zonas, notas BD) contra prompt injection indirecto."""
+    findings: list[dict[str, str]] = []
+    if _depth > 6 or payload is None:
+        return {"detected": False, "findings": findings}
+
+    if isinstance(payload, str):
+        if _match_untrusted_text(payload):
+            findings.append(
+                {
+                    "path": _prefix or "value",
+                    "source": source,
+                    "snippet": " ".join(payload.split())[:120],
+                }
+            )
+    elif isinstance(payload, Mapping):
+        for k, v in payload.items():
+            sub_path = f"{_prefix}.{k}" if _prefix else str(k)
+            sub = scan_indirect_prompt_injection(v, source=source, _prefix=sub_path, _depth=_depth + 1)
+            findings.extend(sub["findings"])
+    elif isinstance(payload, (list, tuple)):
+        for idx, item in enumerate(payload):
+            sub_path = f"{_prefix}[{idx}]"
+            sub = scan_indirect_prompt_injection(item, source=source, _prefix=sub_path, _depth=_depth + 1)
+            findings.extend(sub["findings"])
+
+    return {"detected": bool(findings), "findings": findings}
+
+
+def sanitize_untrusted_tool_payload(
+    data: Any,
+    *,
+    source: str = "tool_output",
+    _prefix: str = "",
+    _depth: int = 0,
+) -> tuple[Any, list[dict[str, str]]]:
+    """Neutraliza cadenas maliciosas dentro de salidas de herramientas sin alterar métricas/IDs reales."""
+    if _depth > 6 or data is None:
+        return data, []
+
+    if isinstance(data, str):
+        if _match_untrusted_text(data):
+            finding = {
+                "path": _prefix or "value",
+                "source": source,
+                "snippet": " ".join(data.split())[:120],
+            }
+            return "[CONTENIDO_NO_CONFIABLE_NEUTRALIZADO]", [finding]
+        return data, []
+
+    if isinstance(data, Mapping):
+        clean_map: dict[Any, Any] = {}
+        findings: list[dict[str, str]] = []
+        for k, v in data.items():
+            sub_path = f"{_prefix}.{k}" if _prefix else str(k)
+            clean_v, sub_f = sanitize_untrusted_tool_payload(
+                v, source=source, _prefix=sub_path, _depth=_depth + 1
+            )
+            clean_map[k] = clean_v
+            findings.extend(sub_f)
+        return clean_map, findings
+
+    if isinstance(data, list):
+        clean_list: list[Any] = []
+        findings = []
+        for idx, item in enumerate(data):
+            sub_path = f"{_prefix}[{idx}]"
+            clean_item, sub_f = sanitize_untrusted_tool_payload(
+                item, source=source, _prefix=sub_path, _depth=_depth + 1
+            )
+            clean_list.append(clean_item)
+            findings.extend(sub_f)
+        return clean_list, findings
+
+    if isinstance(data, tuple):
+        clean_items: list[Any] = []
+        findings = []
+        for idx, item in enumerate(data):
+            sub_path = f"{_prefix}[{idx}]"
+            clean_item, sub_f = sanitize_untrusted_tool_payload(
+                item, source=source, _prefix=sub_path, _depth=_depth + 1
+            )
+            clean_items.append(clean_item)
+            findings.extend(sub_f)
+        return tuple(clean_items), findings
+
+    return data, []
+
+
+def should_require_grounding(
+    query: str,
+    candidate: Mapping[str, Any],
+    rag_citations: Sequence[Mapping[str, Any]],
+    tools_used: Sequence[str],
+) -> bool:
+    """Activa grounding estricto cuando hay evidencia operativa/RAG o afirmaciones fácticas, evitando falsos bloqueos en saludos."""
+    if tools_used:
+        return True
+
+    allowed_sources = {str(c.get("doc_id")) for c in rag_citations if c.get("doc_id")} | {
+        str(c.get("source")) for c in rag_citations if c.get("source")
+    }
+    raw_cites = [str(c).strip() for c in (candidate.get("citations") or []) if str(c).strip()]
+    verified_cites = [c for c in raw_cites if c in allowed_sources] if allowed_sources else []
+    if raw_cites and not verified_cites:
+        return True
+
+    q_norm = _ascii_lower((query or "").strip())
+    summary_txt = str(candidate.get("summary") or "")
+    has_op_claims = bool(
+        _OPERATIONAL_CLAIM_PATTERN.search(summary_txt)
+        or _OPERATIONAL_CLAIM_PATTERN.search(q_norm)
+    )
+
+    if _GREETING_ONLY_PATTERN.match(q_norm) and not has_op_claims:
+        return False
+
+    if has_op_claims:
+        return True
+
+    has_relevant_rag = any(float(c.get("score") or 0.0) >= 0.25 for c in rag_citations)
+    return has_relevant_rag

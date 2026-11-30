@@ -119,7 +119,21 @@ async def compact_session_if_needed(
         if clean_line:
             snippets.append(f"[{role_tag}] {clean_line[:110]}")
 
-    summary_text = " | ".join(snippets)[-900:]
+    prev_summary = (sess.context_summary or "").strip()
+    if prev_summary:
+        new_set = set(snippets)
+        prior_segments = [seg.strip() for seg in prev_summary.split(" | ") if seg.strip() and seg.strip() not in new_set]
+        combined = prior_segments + snippets
+        joined = " | ".join(combined)
+        if len(joined) > 1200 and prior_segments:
+            # Preserva hechos tempranos clave + los turnos más recientes sin exceder el presupuesto.
+            early = prior_segments[:3]
+            combined = early + snippets[-8:]
+            joined = " | ".join(combined)
+        summary_text = joined[-1200:]
+    else:
+        summary_text = " | ".join(snippets)[-1200:]
+
     sess.context_summary = summary_text
     await db.flush()
     return summary_text

@@ -266,13 +266,16 @@ class AgentRagService:
 
         client = self._get_client()
         self._memory_fallback = []
+        valid_ids: set[str] = set()
+        orphan_ids: list[Any] = []
 
-        if client is not None and qdrant_models is not None and chunks:
+        if client is not None and qdrant_models is not None:
             self._ensure_collection()
             points = []
             for ch in chunks:
                 vec = self.embedder.embed(f"{ch['section']}\n{ch['section']}\n{ch['content']}")
                 pid = str(uuid.uuid5(uuid.NAMESPACE_URL, f"aeroguard:{ch['doc_id']}"))
+                valid_ids.add(pid)
                 points.append(
                     qdrant_models.PointStruct(
                         id=pid,
@@ -280,7 +283,34 @@ class AgentRagService:
                         payload=ch,
                     )
                 )
-            client.upsert(collection_name=settings.QDRANT_COLLECTION, points=points, wait=True)
+            if points:
+                client.upsert(collection_name=settings.QDRANT_COLLECTION, points=points, wait=True)
+
+            # Purgar puntos huérfanos eliminados del corpus para evitar citas obsoletas
+            try:
+                offset: Any = None
+                while True:
+                    existing_pts, next_offset = client.scroll(
+                        collection_name=settings.QDRANT_COLLECTION,
+                        limit=250,
+                        offset=offset,
+                        with_payload=False,
+                        with_vectors=False,
+                    )
+                    for pt in existing_pts or []:
+                        if str(pt.id) not in valid_ids:
+                            orphan_ids.append(pt.id)
+                    if not next_offset or not existing_pts:
+                        break
+                    offset = next_offset
+                if orphan_ids:
+                    client.delete(
+                        collection_name=settings.QDRANT_COLLECTION,
+                        points_selector=qdrant_models.PointIdsList(points=orphan_ids),
+                        wait=True,
+                    )
+            except Exception as exc:
+                logger.warning("No se pudieron purgar puntos huérfanos en Qdrant", error=str(exc))
         else:
             for ch in chunks:
                 vec = self.embedder.embed(f"{ch['section']}\n{ch['section']}\n{ch['content']}")
@@ -290,6 +320,7 @@ class AgentRagService:
         self._last_indexed_at = datetime.now(timezone.utc).isoformat()
         return {
             "indexed_chunks": self._indexed_chunks,
+            "pruned_chunks": len(orphan_ids),
             "vector_backend": self._vector_backend,
             "collection": settings.QDRANT_COLLECTION,
             "last_indexed_at": self._last_indexed_at,

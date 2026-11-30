@@ -27,3 +27,17 @@ groups:
           severity: warning
         annotations:
           summary: Latencia P95 del grafo agéntico supera 5 segundos
+      - alert: AeroGuardAgentHighErrorRate
+        expr: (sum(increase(aeroguard_agent_requests_total{status=~"error|circuit_open|budget_cap|blocked_kill_switch"}[10m])) / clamp_min(sum(increase(aeroguard_agent_requests_total[10m])), 1)) > 0.15
+        for: 2m
+        labels:
+          severity: warning
+        annotations:
+          summary: Tasa de error o circuit breaker del agente IA supera 15%
+      - alert: AeroGuardAgentLowSatisfaction
+        expr: (sum(increase(aeroguard_agent_feedback_total{vote="down"}[30m])) / clamp_min(sum(increase(aeroguard_agent_feedback_total[30m])), 1)) > 0.35
+        for: 5m
+        labels:
+          severity: warning
+        annotations:
+          summary: Votos negativos de satisfacción del operador superan el 35%

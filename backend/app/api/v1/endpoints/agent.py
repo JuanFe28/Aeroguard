@@ -7,7 +7,7 @@ from __future__ import annotations
 from typing import Any, Literal, Optional
 from fastapi import APIRouter, Depends, HTTPException, Query
 from pydantic import BaseModel, ConfigDict, Field
-from sqlalchemy import desc, select
+from sqlalchemy import desc, func, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.core.database import get_db
@@ -17,15 +17,21 @@ from app.models.models import AgentMessage, AgentSession, AgentTrace
 from app.services.agent_actions_service import (
     confirm_action,
     get_autonomy_mode,
+    get_kill_switch_state,
     list_actions,
     set_autonomy_mode,
+    set_kill_switch_state,
 )
-from app.services.agent_eval_service import get_latest_eval_report, run_agent_eval_suite
+from app.services.agent_eval_service import (
+    get_latest_eval_report_from_db,
+    list_eval_history,
+    run_agent_eval_suite,
+)
 from app.services.agent_graph_service import (
     agent_graph_service,
     run_proactive_critical_response,
 )
-from app.services.agent_llmops import get_llmops_summary
+from app.services.agent_llmops import get_llmops_summary, record_trace_feedback
 from app.services.agent_memory_service import (
     deactivate_site_memory,
     list_site_memories,
@@ -111,6 +117,20 @@ class AgentAutonomySchema(BaseModel):
     mode: Literal["supervised", "autonomous"]
 
 
+class AgentKillSwitchSchema(BaseModel):
+    model_config = ConfigDict(allow_inf_nan=False)
+
+    active: bool
+    reason: Optional[str] = Field(default=None, max_length=300)
+
+
+class AgentTraceFeedbackSchema(BaseModel):
+    model_config = ConfigDict(allow_inf_nan=False)
+
+    vote: Literal["up", "down"]
+    note: Optional[str] = Field(default=None, max_length=500)
+
+
 @router.post("/query", summary="Consultar al agente IA LangGraph con RAG, herramientas y guardrails")
 async def query_agent(
     body: AgentQuerySchema,
@@ -167,6 +187,8 @@ async def confirm_agent_action(
         raise HTTPException(status_code=403, detail=data["detail"])
     if outcome == "conflict":
         raise HTTPException(status_code=409, detail=data["detail"])
+    if outcome == "locked":
+        raise HTTPException(status_code=423, detail=data["detail"])
     if outcome == "error":
         raise HTTPException(status_code=422, detail=data["detail"])
     return {"status": "success", "data": data}
@@ -239,6 +261,8 @@ async def simulate_proactive_incident(
     )
     if result is None:
         raise HTTPException(status_code=503, detail="El modo proactivo del agente está deshabilitado.")
+    if result.get("status") == "blocked_kill_switch":
+        raise HTTPException(status_code=423, detail=result.get("reason", "Kill Switch de emergencia activo."))
     return {"status": "success", "data": result}
 
 
@@ -253,6 +277,17 @@ async def list_agent_sessions(
     if role_val != "admin":
         q = q.where(AgentSession.user_id == str(getattr(current_user, "id", current_user.username)))
     rows = (await db.execute(q)).scalars().all()
+    counts_map: dict[str, int] = {}
+    sess_ids = [s.id for s in rows]
+    if sess_ids:
+        cnt_rows = (
+            await db.execute(
+                select(AgentMessage.session_id, func.count())
+                .where(AgentMessage.session_id.in_(sess_ids))
+                .group_by(AgentMessage.session_id)
+            )
+        ).all()
+        counts_map = {str(sid): int(cnt) for sid, cnt in cnt_rows}
     return {
         "status": "success",
         "data": [
@@ -262,6 +297,7 @@ async def list_agent_sessions(
                 "role": s.role,
                 "title": s.title,
                 "context_summary": s.context_summary,
+                "message_count": counts_map.get(s.id, 0),
                 "created_at": s.created_at.isoformat() if s.created_at else None,
                 "updated_at": s.updated_at.isoformat() if s.updated_at else None,
             }
@@ -330,7 +366,9 @@ async def list_agent_traces(
                 "session_id": t.session_id,
                 "username": t.username,
                 "role": t.role,
+                "prompt_version": t.prompt_version,
                 "provider": t.provider,
+                "model_name": t.model_name,
                 "engine": t.engine,
                 "guardrail_in_passed": t.guardrail_in_passed,
                 "guardrail_out_passed": t.guardrail_out_passed,
@@ -342,12 +380,62 @@ async def list_agent_traces(
                 "retries": int(t.retries or 0),
                 "total_latency_ms": t.total_latency_ms,
                 "estimated_tokens": t.estimated_tokens,
+                "estimated_cost_usd": round(float(t.estimated_cost_usd or 0.0), 6),
+                "feedback_vote": t.feedback_vote,
+                "feedback_note": t.feedback_note,
+                "feedback_by": t.feedback_by,
+                "feedback_at": t.feedback_at.isoformat() if t.feedback_at else None,
                 "status": t.status,
                 "created_at": t.created_at.isoformat() if t.created_at else None,
             }
             for t in rows
         ],
     }
+
+
+@router.post("/traces/{trace_id}/feedback", summary="Registrar voto de satisfacción del operador (👍 up / 👎 down)")
+async def submit_agent_trace_feedback(
+    trace_id: str,
+    body: AgentTraceFeedbackSchema,
+    db: AsyncSession = Depends(get_db),
+    current_user=Depends(require_permission("alerts:read")),
+):
+    tid = valid_uuid(trace_id)
+    updated = await record_trace_feedback(
+        db,
+        trace_id=tid,
+        vote=body.vote,
+        username=current_user.username,
+        user_id=str(getattr(current_user, "id", "")),
+        note=body.note,
+    )
+    if updated is None:
+        raise HTTPException(status_code=404, detail="Traza agéntica no encontrada.")
+    return {"status": "success", "data": updated}
+
+
+@router.get("/kill-switch", summary="Consultar estado del Kill Switch de emergencia del agente")
+async def get_agent_kill_switch(
+    db: AsyncSession = Depends(get_db),
+    current_user=Depends(require_permission("alerts:read")),
+):
+    return {"status": "success", "data": await get_kill_switch_state(db)}
+
+
+@router.put("/kill-switch", summary="Activar o desactivar el Kill Switch de emergencia (solo administrador)")
+async def update_agent_kill_switch(
+    body: AgentKillSwitchSchema,
+    db: AsyncSession = Depends(get_db),
+    current_user=Depends(require_permission("config:write")),
+):
+    data = await set_kill_switch_state(
+        db,
+        active=body.active,
+        reason=body.reason,
+        actor_username=current_user.username,
+        actor_user_id=str(getattr(current_user, "id", "")),
+    )
+    return {"status": "success", "data": data}
 
 
 @router.get("/autonomy", summary="Consultar el modo de autonomía activo del agente (supervised o autonomous)")
@@ -382,6 +470,7 @@ async def agent_llmops_summary(
     summary = await get_llmops_summary(db)
     summary["rag_status"] = agent_rag_service.status()
     summary["autonomy_mode"] = await get_autonomy_mode(db)
+    summary["kill_switch"] = await get_kill_switch_state(db)
     return {"status": "success", "data": summary}
 
 
@@ -392,13 +481,29 @@ async def reindex_rag_corpus(current_user=Depends(require_permission("config:wri
 
 
 @router.get("/eval/latest", summary="Consultar último reporte de evaluación automatizada LLMOps")
-async def get_agent_eval_latest(current_user=Depends(require_permission("alerts:read"))):
-    return {"status": "success", "data": get_latest_eval_report()}
+async def get_agent_eval_latest(
+    db: AsyncSession = Depends(get_db),
+    current_user=Depends(require_permission("alerts:read")),
+):
+    return {"status": "success", "data": await get_latest_eval_report_from_db(db)}
 
 
-@router.post("/eval/run", summary="Ejecutar Eval Suite LLMOps (24 casos en entorno aislado)")
-async def trigger_agent_eval(current_user=Depends(require_permission("alerts:write"))):
-    report = await run_agent_eval_suite(run_by=current_user.username)
+@router.get("/eval/history", summary="Listar histórico de corridas de Eval Suite y comparativa entre versiones")
+async def get_agent_eval_history(
+    limit: int = Query(20, ge=1, le=50),
+    db: AsyncSession = Depends(get_db),
+    current_user=Depends(require_permission("alerts:read")),
+):
+    rows = await list_eval_history(db, limit=limit)
+    return {"status": "success", "data": rows}
+
+
+@router.post("/eval/run", summary="Ejecutar Eval Suite LLMOps (28 casos en entorno aislado con comparativa histórica)")
+async def trigger_agent_eval(
+    db: AsyncSession = Depends(get_db),
+    current_user=Depends(require_permission("alerts:write")),
+):
+    report = await run_agent_eval_suite(db=db, run_by=current_user.username)
     return {"status": "success", "data": report}
 
 

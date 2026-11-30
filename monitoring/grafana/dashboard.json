@@ -155,6 +155,82 @@
           "refId": "A"
         }
       ]
+    },
+    {
+      "id": 8,
+      "title": "Tokens Estimados y Costo USD (Agente IA)",
+      "type": "timeseries",
+      "datasource": {
+        "type": "prometheus",
+        "uid": "aeroguard-prometheus"
+      },
+      "gridPos": {
+        "h": 8,
+        "w": 8,
+        "x": 0,
+        "y": 24
+      },
+      "targets": [
+        {
+          "expr": "sum by (provider) (increase(aeroguard_agent_tokens_estimated_total[15m]))",
+          "legendFormat": "Tokens ({{provider}})",
+          "refId": "A"
+        },
+        {
+          "expr": "sum by (provider, model) (increase(aeroguard_agent_cost_usd_total[15m]))",
+          "legendFormat": "USD ({{provider}}/{{model}})",
+          "refId": "B"
+        }
+      ]
+    },
+    {
+      "id": 9,
+      "title": "Tasa de Error y Errores Poka-Yoke",
+      "type": "timeseries",
+      "datasource": {
+        "type": "prometheus",
+        "uid": "aeroguard-prometheus"
+      },
+      "gridPos": {
+        "h": 8,
+        "w": 8,
+        "x": 8,
+        "y": 24
+      },
+      "targets": [
+        {
+          "expr": "sum by (status) (rate(aeroguard_agent_requests_total{status=~\"error|circuit_open|budget_cap|blocked_kill_switch\"}[5m]))",
+          "legendFormat": "Estado {{status}}",
+          "refId": "A"
+        },
+        {
+          "expr": "sum by (tool) (increase(aeroguard_agent_tool_errors_total[15m]))",
+          "legendFormat": "Error Tool ({{tool}})",
+          "refId": "B"
+        }
+      ]
+    },
+    {
+      "id": 10,
+      "title": "Satisfacción del Operador (👍/👎)",
+      "type": "stat",
+      "datasource": {
+        "type": "prometheus",
+        "uid": "aeroguard-prometheus"
+      },
+      "gridPos": {
+        "h": 8,
+        "w": 8,
+        "x": 16,
+        "y": 24
+      },
+      "targets": [
+        {
+          "expr": "sum by (vote) (aeroguard_agent_feedback_total)",
+          "legendFormat": "Voto {{vote}}",
+          "refId": "A"
+        }
+      ]
     }
   ]
 }

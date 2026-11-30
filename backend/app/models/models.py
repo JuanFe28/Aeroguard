@@ -459,10 +459,38 @@ class AgentTrace(Base):
     node_latencies_ms    = Column(JSON, default=dict)
     spans_json           = Column(JSON, default=list)
     retries              = Column(Integer, nullable=False, default=0)
+    prompt_version       = Column(String(64), nullable=False, default="cuas-agent-v2.0")
+    model_name           = Column(String(128), nullable=True, default="deterministic")
+    estimated_cost_usd   = Column(Float, nullable=False, default=0.0)
+    feedback_vote        = Column(String(16), nullable=True)  # up | down
+    feedback_note        = Column(Text, nullable=True)
+    feedback_by          = Column(String(64), nullable=True)
+    feedback_at          = Column(DateTime(timezone=True), nullable=True)
     total_latency_ms     = Column(Float, nullable=False, default=0.0)
     estimated_tokens     = Column(Integer, nullable=False, default=0)
     status               = Column(String(32), nullable=False, default="completed")
     created_at           = Column(DateTime(timezone=True), default=utcnow, nullable=False)
+
+
+class AgentEvalRun(Base):
+    """Histórico persistente de ejecuciones de la Eval Suite LLMOps por versión de prompt."""
+
+    __tablename__ = "agent_eval_runs"
+
+    id                      = Column(UUID(as_uuid=False), primary_key=True, default=new_uuid)
+    prompt_version          = Column(String(64), nullable=False, default="cuas-agent-v2.0", index=True)
+    total                   = Column(Integer, nullable=False, default=0)
+    passed                  = Column(Integer, nullable=False, default=0)
+    failed                  = Column(Integer, nullable=False, default=0)
+    score_pct               = Column(Float, nullable=False, default=0.0)
+    previous_score_pct      = Column(Float, nullable=True)
+    delta_pct               = Column(Float, nullable=True)
+    status                  = Column(String(32), nullable=False, default="passed")
+    run_by                  = Column(String(64), nullable=False, default="eval_suite")
+    categories_json         = Column(JSON, default=dict)
+    cases_json              = Column(JSON, default=list)
+    regressions_json        = Column(JSON, default=list)
+    created_at              = Column(DateTime(timezone=True), default=utcnow, nullable=False, index=True)
 
 
 class AgentMemory(Base):

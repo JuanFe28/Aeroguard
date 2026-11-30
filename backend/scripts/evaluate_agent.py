@@ -1,5 +1,5 @@
 """
-CLI de evaluación automatizada LLMOps para el Agente IA de AeroGuard (18 casos).
+CLI de evaluación automatizada LLMOps para el Agente IA de AeroGuard (28 casos).
 
 Uso desde la raíz del repositorio:
   PYTHONPATH=backend python backend/scripts/evaluate_agent.py
@@ -31,7 +31,7 @@ async def _main(output_path: str | None) -> int:
     agent_rag_service.reset_client(":memory:")
     report = await run_agent_eval_suite(run_by="cli")
 
-    print("\n=== AeroGuard Agent LLMOps Eval Suite ===")
+    print(f"\n=== AeroGuard Agent LLMOps Eval Suite ({report.get('prompt_version', 'cuas-agent-v2.0')}) ===")
     for cat, stats in report["categories"].items():
         print(f"  - {cat:28s}: {stats['passed']}/{stats['total']} ({stats['score_pct']}%)")
 
@@ -40,9 +40,10 @@ async def _main(output_path: str | None) -> int:
         mark = "PASS" if case["passed"] else "FAIL"
         print(f"  [{mark}] {case['id']} ({case['latency_ms']} ms) - {case['name']}: {case['detail']}")
 
+    delta_txt = f" | Delta: {report['delta_pct']:+.1f}%" if report.get("delta_pct") is not None else ""
     print(
         f"\nResultado global: {report['passed']}/{report['total']} "
-        f"({report['score_pct']}%) | Estado: {report['status'].upper()}\n"
+        f"({report['score_pct']}%){delta_txt} | Estado: {report['status'].upper()}\n"
     )
 
     if output_path:
@@ -55,7 +56,7 @@ async def _main(output_path: str | None) -> int:
 
 
 if __name__ == "__main__":
-    parser = argparse.ArgumentParser(description="Ejecuta la Eval Suite LLMOps del Agente AeroGuard (18 casos).")
+    parser = argparse.ArgumentParser(description="Ejecuta la Eval Suite LLMOps del Agente AeroGuard (28 casos).")
     parser.add_argument("--output", default=None, help="Ruta opcional para exportar el reporte en JSON.")
     args = parser.parse_args()
     raise SystemExit(asyncio.run(_main(args.output)))

@@ -170,6 +170,13 @@ async def ensure_agent_schema_columns(conn, dialect_name: str | None = None) -> 
             "ALTER TABLE agent_sessions ADD COLUMN IF NOT EXISTS context_summary TEXT",
             "ALTER TABLE agent_traces ADD COLUMN IF NOT EXISTS spans_json JSON DEFAULT '[]'",
             "ALTER TABLE agent_traces ADD COLUMN IF NOT EXISTS retries INTEGER NOT NULL DEFAULT 0",
+            "ALTER TABLE agent_traces ADD COLUMN IF NOT EXISTS prompt_version VARCHAR(64) NOT NULL DEFAULT 'cuas-agent-v2.0'",
+            "ALTER TABLE agent_traces ADD COLUMN IF NOT EXISTS model_name VARCHAR(128) DEFAULT 'deterministic'",
+            "ALTER TABLE agent_traces ADD COLUMN IF NOT EXISTS estimated_cost_usd DOUBLE PRECISION NOT NULL DEFAULT 0.0",
+            "ALTER TABLE agent_traces ADD COLUMN IF NOT EXISTS feedback_vote VARCHAR(16)",
+            "ALTER TABLE agent_traces ADD COLUMN IF NOT EXISTS feedback_note TEXT",
+            "ALTER TABLE agent_traces ADD COLUMN IF NOT EXISTS feedback_by VARCHAR(64)",
+            "ALTER TABLE agent_traces ADD COLUMN IF NOT EXISTS feedback_at TIMESTAMPTZ",
         )
         for sql in stmts:
             await conn.execute(text(sql))
@@ -183,6 +190,13 @@ async def ensure_agent_schema_columns(conn, dialect_name: str | None = None) -> 
             "agent_traces": {
                 "spans_json": "JSON DEFAULT '[]'",
                 "retries": "INTEGER NOT NULL DEFAULT 0",
+                "prompt_version": "VARCHAR(64) NOT NULL DEFAULT 'cuas-agent-v2.0'",
+                "model_name": "VARCHAR(128) DEFAULT 'deterministic'",
+                "estimated_cost_usd": "FLOAT NOT NULL DEFAULT 0.0",
+                "feedback_vote": "VARCHAR(16)",
+                "feedback_note": "TEXT",
+                "feedback_by": "VARCHAR(64)",
+                "feedback_at": "DATETIME",
             },
         }
         for table_name, columns in expected.items():

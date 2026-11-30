@@ -99,6 +99,10 @@ class Settings(BaseSettings):
     # ====== Agente IA LangGraph + Proveedores Gratuitos (OpenRouter/Gemini/DeepSeek) + Qdrant RAG + LLMOps ======
     AGENT_ENABLED: bool = True
     AGENT_PROACTIVE_ENABLED: bool = True
+    AGENT_PROMPT_VERSION: str = "cuas-agent-v2.0"
+    AGENT_MAX_TOKENS_PER_RUN: int = Field(default=4096, ge=256, le=65536)
+    AGENT_LLM_MAX_OUTPUT_TOKENS: int = Field(default=900, ge=128, le=4096)
+    AGENT_CIRCUIT_BREAKER_THRESHOLD: int = Field(default=3, ge=1, le=20)
     LLM_PROVIDER: str = "deterministic"  # deterministic | auto | openrouter | gemini | deepseek | openai
     OPENROUTER_API_KEY: str = ""
     OPENROUTER_BASE_URL: str = "https://openrouter.ai/api/v1"

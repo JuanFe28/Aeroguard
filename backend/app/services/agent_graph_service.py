@@ -35,9 +35,15 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from app.core import database
 from app.core.config import settings
 from app.models.models import AgentAction, AgentMessage, AgentSession
-from app.services.agent_actions_service import get_autonomy_mode
-from app.services.agent_guardrails import evaluate_input_guardrail, evaluate_output_guardrail
-from app.services.agent_llmops import persist_agent_trace, record_agent_metrics
+from app.services.agent_actions_service import get_autonomy_mode, get_kill_switch_state
+from app.services.agent_guardrails import (
+    evaluate_input_guardrail,
+    evaluate_output_guardrail,
+    sanitize_untrusted_tool_payload,
+    scan_indirect_prompt_injection,
+    should_require_grounding,
+)
+from app.services.agent_llmops import estimate_cost_usd, persist_agent_trace, record_agent_metrics
 from app.services.agent_memory_service import (
     compact_session_if_needed,
     load_session_context,
@@ -89,6 +95,16 @@ class AgentGraphState(TypedDict, total=False):
     tools_called: list[str]
     tool_outputs: dict[str, Any]
     autonomy_mode: str
+    kill_switch_active: bool
+    kill_switch_reason: Optional[str]
+    prompt_version: str
+    model_name: str
+    estimated_cost_usd: float
+    indirect_injection_detected: bool
+    indirect_injection_findings: list[dict[str, str]]
+    consecutive_tool_errors: int
+    circuit_breaker_tripped: bool
+    token_budget_exceeded: bool
     proposed_actions: list[dict[str, Any]]
     executed_actions: list[dict[str, Any]]
     artifacts: list[dict[str, Any]]
@@ -124,6 +140,8 @@ def _append_span(
     status: str,
     duration_ms: float,
     detail: str = "",
+    input_summary: str = "",
+    output_summary: str = "",
 ) -> list[dict[str, Any]]:
     out = list(spans or [])
     out.append(
@@ -132,6 +150,8 @@ def _append_span(
             "status": status,
             "duration_ms": duration_ms,
             "detail": detail[:220],
+            "input_summary": input_summary[:180],
+            "output_summary": output_summary[:180],
         }
     )
     return out
@@ -172,6 +192,8 @@ async def _node_perceive(state: AgentGraphState, config: RunnableConfig) -> dict
     )
     ltm = await recall_site_memories(db, query=state.get("query", ""), limit=5)
     autonomy_mode = await get_autonomy_mode(db)
+    ks = await get_kill_switch_state(db)
+    ks_active = bool(ks.get("active", False))
 
     ms = _elapsed_ms(t0)
     lat = _accumulate_latency(state.get("node_latencies_ms"), "perceive", ms)
@@ -182,14 +204,19 @@ async def _node_perceive(state: AgentGraphState, config: RunnableConfig) -> dict
         duration_ms=ms,
         detail=(
             f"hist={len(ctx['history'])}, ltm={len(ltm)}, "
-            f"resumen={'si' if ctx['context_summary'] else 'no'}, modo={autonomy_mode}"
+            f"resumen={'si' if ctx['context_summary'] else 'no'}, modo={autonomy_mode}, ks={'on' if ks_active else 'off'}"
         ),
+        input_summary=f"query={str(state.get('query', ''))[:100]} | role={state.get('user_role', 'analyst')}",
+        output_summary=f"autonomy={autonomy_mode}, kill_switch={ks_active}, ltm={len(ltm)}",
     )
     return {
         "memory_history": ctx["history"],
         "context_summary": ctx["context_summary"],
         "long_term_memories": ltm,
         "autonomy_mode": autonomy_mode,
+        "kill_switch_active": ks_active,
+        "kill_switch_reason": ks.get("reason"),
+        "prompt_version": settings.AGENT_PROMPT_VERSION,
         "node_latencies_ms": lat,
         "spans": spans,
     }
@@ -202,19 +229,45 @@ async def _node_guardrail_in(state: AgentGraphState, config: RunnableConfig) -> 
         user_role=state.get("user_role", "analyst"),
         dispatch_requested=bool(state.get("dispatch_event", False)),
     )
+    passed = res.passed
+    category = res.category
+    reason = res.reason
+    ind_detected = False
+    ind_findings: list[dict[str, str]] = []
+
+    if passed:
+        ind = scan_indirect_prompt_injection(
+            {"telemetry": state.get("telemetry"), "zone": state.get("zone")},
+            source="request_context",
+        )
+        if ind["detected"]:
+            passed = False
+            category = "indirect_prompt_injection"
+            first_path = ind["findings"][0]["path"]
+            reason = (
+                f"Bloqueado por Guardrail de Entrada: posible prompt injection indirecto "
+                f"detectado en metadatos ({first_path})."
+            )
+            ind_detected = True
+            ind_findings = list(ind["findings"])[:6]
+
     ms = _elapsed_ms(t0)
     lat = _accumulate_latency(state.get("node_latencies_ms"), "guardrail_in", ms)
     spans = _append_span(
         state.get("spans"),
         span="guardrail_in",
-        status="ok" if res.passed else "blocked",
+        status="ok" if passed else "blocked",
         duration_ms=ms,
-        detail=res.category,
+        detail=category,
+        input_summary=f"role={state.get('user_role', 'analyst')}, tel={bool(state.get('telemetry'))}",
+        output_summary=f"passed={passed}, cat={category}",
     )
     return {
-        "guardrail_in_passed": res.passed,
-        "guardrail_in_category": res.category,
-        "guardrail_in_reason": res.reason,
+        "guardrail_in_passed": passed,
+        "guardrail_in_category": category,
+        "guardrail_in_reason": reason,
+        "indirect_injection_detected": ind_detected,
+        "indirect_injection_findings": ind_findings,
         "query": res.sanitized_query or state.get("query", ""),
         "node_latencies_ms": lat,
         "spans": spans,
@@ -245,6 +298,8 @@ async def _node_finalize_blocked(state: AgentGraphState, config: RunnableConfig)
         status="blocked",
         duration_ms=ms,
         detail=str(state.get("guardrail_in_category", "policy")),
+        input_summary=str(state.get("guardrail_in_category", "policy")),
+        output_summary="BLOQUEADO_POR_GUARDRAIL",
     )
     return {
         "final_output": blocked_out,
@@ -252,6 +307,8 @@ async def _node_finalize_blocked(state: AgentGraphState, config: RunnableConfig)
         "guardrail_out_retryable": False,
         "guardrail_out_reason": "blocked_at_input",
         "provider": "guardrail_policy",
+        "model_name": "guardrail_policy",
+        "estimated_cost_usd": 0.0,
         "status": "blocked_input",
         "rag_citations": [],
         "tools_called": [],
@@ -277,6 +334,8 @@ async def _node_retrieve_rag(state: AgentGraphState, config: RunnableConfig) -> 
         status="ok",
         duration_ms=ms,
         detail=f"{len(citations)} citas ({st['vector_backend']})",
+        input_summary=str(state.get("query", ""))[:100],
+        output_summary=", ".join(str(c.get("source", "")) for c in citations[:3]) or "0 citas",
     )
     return {
         "rag_citations": citations,
@@ -313,6 +372,7 @@ def _deterministic_plan_step(state: AgentGraphState) -> tuple[list[dict[str, Any
         wants_sim_inject = (
             (not telemetry)
             and (not proactive)
+            and (not state.get("kill_switch_active"))
             and ("trigger_simulation_scenario" not in already_called)
             and bool(
                 re.search(
@@ -415,7 +475,7 @@ def _deterministic_plan_step(state: AgentGraphState) -> tuple[list[dict[str, Any
             return calls, None
 
     # Iteración 1: inspecciona hallazgos del paso 0 y decide acciones reales / HITL o autónomas
-    if iteration <= 1:
+    if iteration <= 1 and not state.get("kill_switch_active"):
         action_calls: list[dict[str, Any]] = []
         insp = tool_outputs.get("inspect_detection_full") or {}
         det_info = insp.get("detection") if isinstance(insp.get("detection"), dict) else None
@@ -746,6 +806,17 @@ def _build_deterministic_summary(state: AgentGraphState) -> dict[str, Any]:
         if priority == "NORMAL":
             priority = "HIGH"
 
+    if state.get("kill_switch_active"):
+        parts.append("Kill Switch de emergencia ACTIVO: acciones autónomas y mutaciones suspendidas (solo lectura/diagnóstico).")
+        if action == "MONITOREAR":
+            action = "MODO_SEGURO_KILL_SWITCH"
+
+    if state.get("circuit_breaker_tripped"):
+        parts.append(f"Circuit breaker activado tras {settings.AGENT_CIRCUIT_BREAKER_THRESHOLD} errores consecutivos de herramientas.")
+
+    if state.get("token_budget_exceeded"):
+        parts.append("Presupuesto máximo de tokens por ejecución alcanzado; respuesta consolidada.")
+
     if citations:
         top_c = citations[0]
         raw_snip = str(top_c.get("snippet") or "")
@@ -983,9 +1054,74 @@ async def _node_agent_decide(state: AgentGraphState, config: RunnableConfig) -> 
     pending_calls: list[dict[str, Any]] = []
     candidate: Optional[dict[str, Any]] = None
     provider_used = state.get("provider") or "deterministic"
+    model_used = state.get("model_name") or provider_used
     tokens = int(state.get("estimated_tokens", 0))
-    llm_succeeded = False
+    budget_exceeded = bool(state.get("token_budget_exceeded", False))
+    cb_tripped = bool(
+        state.get("circuit_breaker_tripped")
+        or int(state.get("consecutive_tool_errors", 0)) >= settings.AGENT_CIRCUIT_BREAKER_THRESHOLD
+    )
 
+    if tokens >= settings.AGENT_MAX_TOKENS_PER_RUN:
+        budget_exceeded = True
+        st_budget = dict(state)
+        st_budget["token_budget_exceeded"] = True
+        candidate = _build_deterministic_summary(st_budget)  # type: ignore[arg-type]
+        ms = _elapsed_ms(t0)
+        lat = _accumulate_latency(state.get("node_latencies_ms"), "agent_decide", ms)
+        spans = _append_span(
+            state.get("spans"),
+            span=f"agent_decide_{iteration}",
+            status="budget_cap",
+            duration_ms=ms,
+            detail=f"Tope de tokens alcanzado ({tokens}/{settings.AGENT_MAX_TOKENS_PER_RUN})",
+            input_summary=f"tokens={tokens}",
+            output_summary="budget_cap -> consolidación segura",
+        )
+        return {
+            "llm_messages": llm_messages,
+            "pending_tool_calls": [],
+            "candidate_output": candidate,
+            "guardrail_feedback": "",
+            "provider": provider_used,
+            "model_name": model_used,
+            "estimated_tokens": tokens,
+            "estimated_cost_usd": estimate_cost_usd(provider_used, model_used, tokens),
+            "token_budget_exceeded": True,
+            "node_latencies_ms": lat,
+            "spans": spans,
+        }
+
+    if cb_tripped:
+        st_cb = dict(state)
+        st_cb["circuit_breaker_tripped"] = True
+        candidate = _build_deterministic_summary(st_cb)  # type: ignore[arg-type]
+        ms = _elapsed_ms(t0)
+        lat = _accumulate_latency(state.get("node_latencies_ms"), "agent_decide", ms)
+        spans = _append_span(
+            state.get("spans"),
+            span=f"agent_decide_{iteration}",
+            status="circuit_open",
+            duration_ms=ms,
+            detail="Circuit breaker abierto: consolidando sin más herramientas",
+            input_summary=f"errors={state.get('consecutive_tool_errors', 0)}",
+            output_summary="circuit_open -> consolidación segura",
+        )
+        return {
+            "llm_messages": llm_messages,
+            "pending_tool_calls": [],
+            "candidate_output": candidate,
+            "guardrail_feedback": "",
+            "provider": provider_used,
+            "model_name": model_used,
+            "estimated_tokens": tokens,
+            "estimated_cost_usd": estimate_cost_usd(provider_used, model_used, tokens),
+            "circuit_breaker_tripped": True,
+            "node_latencies_ms": lat,
+            "spans": spans,
+        }
+
+    llm_succeeded = False
     if candidates:
         for cand in candidates:
             url = f"{str(cand['base_url']).rstrip('/')}/chat/completions"
@@ -998,6 +1134,7 @@ async def _node_agent_decide(state: AgentGraphState, config: RunnableConfig) -> 
             body: dict[str, Any] = {
                 "model": cand["model"],
                 "temperature": 0.1,
+                "max_tokens": settings.AGENT_LLM_MAX_OUTPUT_TOKENS,
                 "messages": llm_messages,
             }
             if iteration < MAX_TOOL_ITERATIONS:
@@ -1037,12 +1174,14 @@ async def _node_agent_decide(state: AgentGraphState, config: RunnableConfig) -> 
                                 }
                             )
                         provider_used = cand["name"]
+                        model_used = str(cand["model"])
                         llm_succeeded = True
                         break
                     if raw_txt.strip():
                         tokens += int(usage.get("total_tokens") or 80)
                         candidate = _parse_json_or_wrap(raw_txt, state)
                         provider_used = cand["name"]
+                        model_used = str(cand["model"])
                         llm_succeeded = True
                         break
                     logger.warning("Proveedor LLM devolvió respuesta vacía; probando siguiente", provider=cand["name"], model=cand["model"])
@@ -1063,27 +1202,39 @@ async def _node_agent_decide(state: AgentGraphState, config: RunnableConfig) -> 
 
         if not llm_succeeded:
             provider_used = "deterministic_fallback"
+            model_used = "deterministic_fallback"
             pending_calls, candidate = _deterministic_plan_step(state)
     else:
         provider_used = "deterministic"
+        model_used = "deterministic"
         pending_calls, candidate = _deterministic_plan_step(state)
 
     if candidate is not None:
         tokens = tokens or max(50, (len(state.get("query", "")) + len(str(candidate.get("summary", "")))) // 4)
+    if tokens >= settings.AGENT_MAX_TOKENS_PER_RUN:
+        budget_exceeded = True
+        pending_calls = []
+        if candidate is None:
+            st_b = dict(state)
+            st_b["token_budget_exceeded"] = True
+            candidate = _build_deterministic_summary(st_b)  # type: ignore[arg-type]
 
+    cost_usd = estimate_cost_usd(provider_used, model_used, tokens)
     ms = _elapsed_ms(t0)
     lat = _accumulate_latency(state.get("node_latencies_ms"), "agent_decide", ms)
     detail = (
         f"iter={iteration} -> tools:{[c['name'] for c in pending_calls]}"
         if pending_calls
-        else f"iter={iteration} -> consolidar respuesta ({provider_used})"
+        else f"iter={iteration} -> consolidar respuesta ({provider_used}/{model_used})"
     )
     spans = _append_span(
         state.get("spans"),
         span=f"agent_decide_{iteration}",
-        status="ok",
+        status="budget_cap" if budget_exceeded else "ok",
         duration_ms=ms,
         detail=detail,
+        input_summary=f"iter={iteration}, msgs={len(llm_messages)}, tokens={tokens}",
+        output_summary=f"tools={[c['name'] for c in pending_calls]}" if pending_calls else f"action={(candidate or {}).get('recommended_action', 'OK')}",
     )
     return {
         "llm_messages": llm_messages,
@@ -1091,7 +1242,10 @@ async def _node_agent_decide(state: AgentGraphState, config: RunnableConfig) -> 
         "candidate_output": candidate or state.get("candidate_output") or {},
         "guardrail_feedback": "",
         "provider": provider_used,
+        "model_name": model_used,
         "estimated_tokens": tokens,
+        "estimated_cost_usd": cost_usd,
+        "token_budget_exceeded": budget_exceeded,
         "node_latencies_ms": lat,
         "spans": spans,
     }
@@ -1111,6 +1265,10 @@ async def _node_execute_tools(state: AgentGraphState, config: RunnableConfig) ->
     memory_saved = list(state.get("memory_saved") or [])
     llm_messages = list(state.get("llm_messages") or [])
     spans = list(state.get("spans") or [])
+    consecutive_errors = int(state.get("consecutive_tool_errors", 0))
+    cb_tripped = bool(state.get("circuit_breaker_tripped", False))
+    ind_detected = bool(state.get("indirect_injection_detected", False))
+    ind_findings = list(state.get("indirect_injection_findings") or [])
 
     output_key_map = {
         "get_operational_snapshot": "operational_snapshot",
@@ -1135,7 +1293,7 @@ async def _node_execute_tools(state: AgentGraphState, config: RunnableConfig) ->
         call_id = str(call.get("id") or name)
         t_tool = time.perf_counter()
 
-        res = await execute_tool_call(
+        raw_res = await execute_tool_call(
             name,
             args,
             db=db,
@@ -1145,11 +1303,30 @@ async def _node_execute_tools(state: AgentGraphState, config: RunnableConfig) ->
             session_id=state.get("session_id"),
             trace_id=state.get("trace_id"),
         )
+        res, tool_ind = sanitize_untrusted_tool_payload(raw_res, source=f"tool:{name}")
+        if tool_ind:
+            ind_detected = True
+            ind_findings.extend(tool_ind[:4])
+            spans = _append_span(
+                spans,
+                span=f"guardrail_indirect:{name}",
+                status="sanitized",
+                duration_ms=0.1,
+                detail=f"Inyección indirecta neutralizada en {len(tool_ind)} campo(s)",
+                input_summary=f"tool:{name}",
+                output_summary=tool_ind[0]["path"],
+            )
+
         tool_ms = _elapsed_ms(t_tool)
 
         if name not in tools_called:
             tools_called.append(name)
         tool_outputs[output_key_map.get(name, name)] = res
+
+        if res.get("ok"):
+            consecutive_errors = 0
+        else:
+            consecutive_errors += 1
 
         if res.get("proposed") and isinstance(res.get("action"), dict):
             proposed_actions.append(res["action"])
@@ -1180,7 +1357,9 @@ async def _node_execute_tools(state: AgentGraphState, config: RunnableConfig) ->
         if name == "save_site_memory" and res.get("saved") and isinstance(res.get("memory"), dict):
             memory_saved.append(str(res["memory"].get("key")))
 
-        if res.get("proposed"):
+        if res.get("blocked_by_kill_switch"):
+            span_detail = "bloqueado por Kill Switch"
+        elif res.get("proposed"):
             span_detail = "HITL pendiente"
         elif res.get("executed") and res.get("autonomous"):
             span_detail = "ejecutado autónomo"
@@ -1194,9 +1373,11 @@ async def _node_execute_tools(state: AgentGraphState, config: RunnableConfig) ->
         spans = _append_span(
             spans,
             span=f"tool:{name}",
-            status="ok" if res.get("ok") else "denied",
+            status="ok" if res.get("ok") else ("blocked" if res.get("blocked_by_kill_switch") else "denied"),
             duration_ms=tool_ms,
             detail=span_detail,
+            input_summary=json.dumps(args, ensure_ascii=False, default=str)[:160],
+            output_summary=span_detail,
         )
 
         llm_messages.append(
@@ -1207,6 +1388,19 @@ async def _node_execute_tools(state: AgentGraphState, config: RunnableConfig) ->
                 "content": json.dumps(res, ensure_ascii=False, default=str)[:3000],
             }
         )
+
+        if consecutive_errors >= settings.AGENT_CIRCUIT_BREAKER_THRESHOLD:
+            cb_tripped = True
+            spans = _append_span(
+                spans,
+                span="circuit_breaker",
+                status="circuit_open",
+                duration_ms=0.0,
+                detail=f"{consecutive_errors} fallos consecutivos de herramienta",
+                input_summary=f"threshold={settings.AGENT_CIRCUIT_BREAKER_THRESHOLD}",
+                output_summary="circuit_open",
+            )
+            break
 
     ms = _elapsed_ms(t0)
     lat = _accumulate_latency(state.get("node_latencies_ms"), "execute_tools", ms)
@@ -1219,6 +1413,10 @@ async def _node_execute_tools(state: AgentGraphState, config: RunnableConfig) ->
         "memory_saved": memory_saved,
         "llm_messages": llm_messages,
         "pending_tool_calls": [],
+        "consecutive_tool_errors": consecutive_errors,
+        "circuit_breaker_tripped": cb_tripped,
+        "indirect_injection_detected": ind_detected,
+        "indirect_injection_findings": ind_findings[:10],
         "iteration": int(state.get("iteration", 0)) + 1,
         "node_latencies_ms": lat,
         "spans": spans,
@@ -1236,16 +1434,35 @@ async def _node_guardrail_out(state: AgentGraphState, config: RunnableConfig) ->
     if state.get("memory_saved") and not candidate.get("memory_saved"):
         candidate["memory_saved"] = list(state.get("memory_saved") or [])
 
+    rag_cites = state.get("rag_citations") or []
+    tools_used = state.get("tools_called") or []
+    req_grounding = should_require_grounding(
+        state.get("query", ""),
+        candidate,
+        rag_cites,
+        tools_used,
+    )
+
     res = evaluate_output_guardrail(
         candidate=candidate,
-        rag_citations=state.get("rag_citations") or [],
-        tools_used=state.get("tools_called") or [],
-        require_grounding=False,
+        rag_citations=rag_cites,
+        tools_used=tools_used,
+        require_grounding=req_grounding,
     )
     ms = _elapsed_ms(t0)
     lat = _accumulate_latency(state.get("node_latencies_ms"), "guardrail_out", ms)
     retries = int(state.get("guardrail_retries", 0))
     will_retry = (not res.passed) and res.retryable and (retries < MAX_GUARDRAIL_RETRIES)
+
+    if res.passed:
+        if state.get("circuit_breaker_tripped"):
+            next_status = "circuit_open"
+        elif state.get("token_budget_exceeded"):
+            next_status = "budget_cap"
+        else:
+            next_status = "completed"
+    else:
+        next_status = "retry" if will_retry else "blocked_output"
 
     spans = _append_span(
         state.get("spans"),
@@ -1253,6 +1470,8 @@ async def _node_guardrail_out(state: AgentGraphState, config: RunnableConfig) ->
         status="retry" if will_retry else ("ok" if res.passed else "blocked"),
         duration_ms=ms,
         detail=res.reason,
+        input_summary=f"grounding={req_grounding}, tools={len(tools_used)}, cites={len(rag_cites)}",
+        output_summary=f"status={next_status}, priority={res.output.priority}",
     )
 
     return {
@@ -1262,7 +1481,7 @@ async def _node_guardrail_out(state: AgentGraphState, config: RunnableConfig) ->
         "guardrail_out_reason": res.reason,
         "guardrail_retries": retries + (1 if will_retry else 0),
         "guardrail_feedback": res.reason if will_retry else "",
-        "status": "completed" if res.passed else ("retry" if will_retry else "blocked_output"),
+        "status": next_status,
         "node_latencies_ms": lat,
         "spans": spans,
     }
@@ -1275,6 +1494,12 @@ async def _node_persist_and_trace(state: AgentGraphState, config: RunnableConfig
     session_id = state.get("session_id")
     final_out = state.get("final_output") or {}
 
+    provider_val = str(state.get("provider") or "deterministic")
+    model_val = str(state.get("model_name") or provider_val)
+    prompt_ver = str(state.get("prompt_version") or settings.AGENT_PROMPT_VERSION)
+    est_tokens = int(state.get("estimated_tokens", 0))
+    cost_usd = estimate_cost_usd(provider_val, model_val, est_tokens)
+
     ms = _elapsed_ms(t0)
     lat = _accumulate_latency(state.get("node_latencies_ms"), "persist_and_trace", ms)
     spans = _append_span(
@@ -1282,7 +1507,9 @@ async def _node_persist_and_trace(state: AgentGraphState, config: RunnableConfig
         span="persist_and_trace",
         status="ok",
         duration_ms=ms,
-        detail=f"iter={state.get('iteration', 0)}, retries={state.get('guardrail_retries', 0)}",
+        detail=f"iter={state.get('iteration', 0)}, retries={state.get('guardrail_retries', 0)}, ver={prompt_ver}",
+        input_summary=f"provider={provider_val}/{model_val}",
+        output_summary=f"tokens={est_tokens}, cost=${cost_usd:.6f}",
     )
     total_ms = round(sum(lat.values()), 2)
 
@@ -1329,7 +1556,7 @@ async def _node_persist_and_trace(state: AgentGraphState, config: RunnableConfig
             session_id=session_id,
             username=state["username"],
             role=state["user_role"],
-            provider=state.get("provider", "deterministic"),
+            provider=provider_val,
             engine="langgraph" if HAS_LANGGRAPH else "sequential_fallback",
             guardrail_in_passed=bool(state.get("guardrail_in_passed", True)),
             guardrail_out_passed=bool(state.get("guardrail_out_passed", True)),
@@ -1339,8 +1566,11 @@ async def _node_persist_and_trace(state: AgentGraphState, config: RunnableConfig
             node_latencies_ms=lat,
             spans_json=spans,
             retries=int(state.get("guardrail_retries", 0)),
+            prompt_version=prompt_ver,
+            model_name=model_val,
+            estimated_cost_usd=cost_usd,
             total_latency_ms=total_ms,
-            estimated_tokens=int(state.get("estimated_tokens", 0)),
+            estimated_tokens=est_tokens,
             status=str(state.get("status", "completed")),
         )
         trace_id = trace.id
@@ -1358,19 +1588,24 @@ async def _node_persist_and_trace(state: AgentGraphState, config: RunnableConfig
         await db.flush()
 
     record_agent_metrics(
-        provider=state.get("provider", "deterministic"),
+        provider=provider_val,
         status=str(state.get("status", "completed")),
         total_latency_ms=total_ms,
         rag_hits=len(state.get("rag_citations") or []),
-        estimated_tokens=int(state.get("estimated_tokens", 0)),
+        estimated_tokens=est_tokens,
         guardrail_in_passed=bool(state.get("guardrail_in_passed", True)),
         guardrail_out_passed=bool(state.get("guardrail_out_passed", True)),
         block_category=str(state.get("guardrail_in_category") or "policy"),
+        model_name=model_val,
+        estimated_cost_usd=cost_usd,
     )
 
     return {
         "session_id": session_id,
         "trace_id": trace_id,
+        "prompt_version": prompt_ver,
+        "model_name": model_val,
+        "estimated_cost_usd": cost_usd,
         "node_latencies_ms": lat,
         "spans": spans,
         "total_latency_ms": total_ms,
@@ -1475,6 +1710,16 @@ class AgentGraphService:
             "tools_called": [],
             "tool_outputs": {},
             "autonomy_mode": "supervised",
+            "kill_switch_active": False,
+            "kill_switch_reason": None,
+            "prompt_version": settings.AGENT_PROMPT_VERSION,
+            "model_name": "deterministic",
+            "estimated_cost_usd": 0.0,
+            "indirect_injection_detected": False,
+            "indirect_injection_findings": [],
+            "consecutive_tool_errors": 0,
+            "circuit_breaker_tripped": False,
+            "token_budget_exceeded": False,
             "proposed_actions": [],
             "executed_actions": [],
             "artifacts": [],
@@ -1496,10 +1741,16 @@ class AgentGraphService:
             "trace_id": final_state.get("trace_id"),
             "status": final_state.get("status"),
             "engine": engine_name,
+            "prompt_version": final_state.get("prompt_version") or settings.AGENT_PROMPT_VERSION,
             "provider": final_state.get("provider"),
+            "model_name": final_state.get("model_name") or final_state.get("provider") or "deterministic",
+            "estimated_cost_usd": round(float(final_state.get("estimated_cost_usd") or 0.0), 6),
             "vector_backend": final_state.get("vector_backend") or agent_rag_service.status()["vector_backend"],
             "proactive": bool(final_state.get("proactive", False)),
             "autonomy_mode": final_state.get("autonomy_mode", "supervised"),
+            "kill_switch_active": bool(final_state.get("kill_switch_active", False)),
+            "circuit_breaker_tripped": bool(final_state.get("circuit_breaker_tripped", False)),
+            "token_budget_exceeded": bool(final_state.get("token_budget_exceeded", False)),
             "iterations": int(final_state.get("iteration", 0)),
             "retries": int(final_state.get("guardrail_retries", 0)),
             "output": final_state.get("final_output"),
@@ -1509,6 +1760,8 @@ class AgentGraphService:
                 "input_reason": final_state.get("guardrail_in_reason"),
                 "output_passed": final_state.get("guardrail_out_passed"),
                 "output_reason": final_state.get("guardrail_out_reason"),
+                "indirect_injection_detected": bool(final_state.get("indirect_injection_detected", False)),
+                "indirect_injection_count": len(final_state.get("indirect_injection_findings") or []),
             },
             "rag_citations": final_state.get("rag_citations") or [],
             "tools_called": final_state.get("tools_called") or [],
@@ -1526,6 +1779,7 @@ class AgentGraphService:
                 "spans": final_state.get("spans") or [],
                 "total_latency_ms": final_state.get("total_latency_ms") or 0.0,
                 "estimated_tokens": final_state.get("estimated_tokens") or 0,
+                "estimated_cost_usd": round(float(final_state.get("estimated_cost_usd") or 0.0), 6),
             },
             "ui_effects": _compute_ui_effects(final_state),
         }
@@ -1744,6 +1998,17 @@ async def run_proactive_critical_response(incident_context: Mapping[str, Any]) -
         )
 
         async with database.AsyncSessionLocal() as db:
+            ks = await get_kill_switch_state(db)
+            if ks["active"]:
+                logger.warning("Respuesta proactiva detenida por Kill Switch activo", drone_id=drone_id)
+                return {
+                    "status": "blocked_kill_switch",
+                    "proactive": True,
+                    "kill_switch_active": True,
+                    "reason": ks.get("reason") or "Kill Switch de emergencia activo.",
+                    "proposed_actions": [],
+                    "executed_actions": [],
+                }
             result = await agent_graph_service.run_query(
                 query=query,
                 user_id="system-proactive-agent",

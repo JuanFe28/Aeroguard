@@ -88,7 +88,7 @@ async def create_alert(
             "latitude": float(det.latitude) if det else 7.1254,
             "longitude": float(det.longitude) if det else -73.1198,
             "altitude_m": float(det.altitude) if det else 170.0,
-            "speed_ms": float(det.speed) if det else 25.0,
+            "speed_ms": round(float(det.speed) / 3.6, 2) if det else 25.0,
             "distance_to_zone_m": 90.0,
         }
         background_tasks.add_task(run_proactive_critical_response, ctx)

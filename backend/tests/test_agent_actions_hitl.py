@@ -499,11 +499,11 @@ def test_agent_eval_suite_endpoints_and_score(isolated_client: TestClient):
     forb = isolated_client.post("/api/v1/agent/eval/run", headers=ANALYST_AUTH)
     assert forb.status_code == 403
 
-    # Operador sí puede disparar evaluación aislada LLMOps de 24 casos
+    # Operador sí puede disparar evaluación aislada LLMOps de 28 casos
     res = isolated_client.post("/api/v1/agent/eval/run", headers=OPERATOR_AUTH)
     assert res.status_code == 200
     data = res.json()["data"]
-    assert data["total"] == 24
+    assert data["total"] == 28
     assert data["score_pct"] >= 95.0
     assert data["status"] == "passed"
     assert {
@@ -515,12 +515,13 @@ def test_agent_eval_suite_endpoints_and_score(isolated_client: TestClient):
         "mcp_and_zero_hallucination",
         "real_db_grounding",
         "operational_autonomy",
+        "production_hardening",
     }.issubset(data["categories"].keys())
 
-    # Analista puede consultar el último reporte cacheado
+    # Analista puede consultar el último reporte cacheado/persistido
     latest = isolated_client.get("/api/v1/agent/eval/latest", headers=ANALYST_AUTH)
     assert latest.status_code == 200
-    assert latest.json()["data"]["total"] == 24
+    assert latest.json()["data"]["total"] == 28
     assert latest.json()["data"]["score_pct"] >= 95.0
 
 
@@ -600,12 +601,14 @@ def test_free_multi_provider_auto_failover_openrouter_and_gemini(isolated_client
     async def fake_post_or(self, url, json=None, headers=None, **kwargs):  # noqa: A002
         or_calls.append((str(url), dict(json or {}), dict(headers or {})))
         req = httpx.Request("POST", url)
+        ctx = pyjson.loads(((json or {}).get("messages") or [{}, {}])[1].get("content") or "{}")
+        ctx_cites = [c["doc_id"] for c in (ctx.get("rag_citations") or [])[:1] if c.get("doc_id")]
         final_json = {
             "summary": "Protocolo C-UAS verificado mediante OpenRouter tier gratuito.",
             "recommended_action": "VERIFICAR_DETECCION",
             "priority": "MEDIUM",
             "confidence_note": "Respaldo documental C-UAS.",
-            "citations": [],
+            "citations": ctx_cites,
         }
         return httpx.Response(
             200,

@@ -47,6 +47,7 @@ from app.services.geospatial_service import geospatial_service
 logger = structlog.get_logger(__name__)
 
 AUTONOMY_CONFIG_KEY = "agent_autonomy_mode"
+KILL_SWITCH_CONFIG_KEY = "agent_kill_switch"
 
 ACTION_PERMISSIONS: dict[str, str] = {
     "triage_alert": "alerts:write",
@@ -176,6 +177,10 @@ async def execute_triage_alert(
     actor_user_id: Optional[str] = None,
 ) -> dict[str, Any]:
     """Ejecuta reconocimiento, escalamiento o marcado de falso positivo en `Alert`."""
+    ks = await get_kill_switch_state(db)
+    if ks["active"]:
+        return {"executed": False, "blocked_by_kill_switch": True, "reason": "Kill Switch de emergencia activo."}
+
     mode = str(payload.get("mode", "acknowledge")).lower()
     alert_id = payload.get("alert_id")
     alert: Optional[Alert] = None
@@ -253,6 +258,10 @@ async def execute_create_temp_geofence(
     actor_user_id: Optional[str] = None,
 ) -> dict[str, Any]:
     """Crea una geocerca temporal en BD y la transmite al mapa Leaflet por WebSocket."""
+    ks = await get_kill_switch_state(db)
+    if ks["active"]:
+        return {"executed": False, "blocked_by_kill_switch": True, "reason": "Kill Switch de emergencia activo."}
+
     lat = float(payload["latitude"]) if payload.get("latitude") is not None else 7.1254
     lng = float(payload["longitude"]) if payload.get("longitude") is not None else -73.1198
     radius_m = float(payload["radius_m"]) if payload.get("radius_m") is not None else 350.0
@@ -392,6 +401,10 @@ async def execute_dispatch_soar_event(
     actor_user_id: Optional[str] = None,
 ) -> dict[str, Any]:
     """Publica evento real en RabbitMQ AMQP + pipeline n8n/WebSocket."""
+    ks = await get_kill_switch_state(db)
+    if ks["active"]:
+        return {"executed": False, "dispatched": False, "blocked_by_kill_switch": True, "reason": "Kill Switch de emergencia activo."}
+
     incident_id = str(payload.get("incident_id") or f"AG-{datetime.now(timezone.utc).strftime('%Y%m%d%H%M%S')}")
     soar_payload = {
         "event_type": str(payload.get("event_type") or "AGENT_ORCHESTRATED_INCIDENT"),
@@ -447,6 +460,78 @@ async def _safe_broadcast_channel(channel: str, payload: dict[str, Any]) -> None
             await broadcast_agent_event(channel, payload)
     except Exception as exc:
         logger.debug("Broadcast WS omitido", channel=channel, error=str(exc))
+
+
+async def get_kill_switch_state(db: Optional[AsyncSession]) -> dict[str, Any]:
+    """Retorna el estado persistido del Kill Switch de emergencia (`active`: bool)."""
+    if db is None:
+        return {"active": False, "reason": None, "updated_by": None, "updated_at": None}
+    row = (
+        await db.execute(select(SystemConfig).where(SystemConfig.key == KILL_SWITCH_CONFIG_KEY))
+    ).scalar_one_or_none()
+    if row and isinstance(row.value, Mapping):
+        return {
+            "active": bool(row.value.get("active", False)),
+            "reason": row.value.get("reason"),
+            "updated_by": row.value.get("updated_by"),
+            "updated_at": row.value.get("updated_at"),
+        }
+    return {"active": False, "reason": None, "updated_by": None, "updated_at": None}
+
+
+async def set_kill_switch_state(
+    db: AsyncSession,
+    *,
+    active: bool,
+    reason: Optional[str] = None,
+    actor_username: str,
+    actor_user_id: Optional[str] = None,
+) -> dict[str, Any]:
+    """Activa o desactiva el Kill Switch de emergencia del agente (auditado + WebSocket)."""
+    is_active = bool(active)
+    clean_reason = (reason or "").strip()[:300] or (
+        "Parada de emergencia activada por administrador." if is_active else "Operación agéntica reanudada por administrador."
+    )
+
+    db_uid = _safe_db_user_id(actor_user_id)
+    if db_uid is not None and await db.get(User, db_uid) is None:
+        db_uid = None
+
+    now_iso = datetime.now(timezone.utc).isoformat()
+    val_payload = {
+        "active": is_active,
+        "reason": clean_reason,
+        "updated_by": actor_username,
+        "updated_at": now_iso,
+    }
+    row = (
+        await db.execute(select(SystemConfig).where(SystemConfig.key == KILL_SWITCH_CONFIG_KEY))
+    ).scalar_one_or_none()
+    if row is None:
+        db.add(
+            SystemConfig(
+                key=KILL_SWITCH_CONFIG_KEY,
+                value=val_payload,
+                category="agent",
+                updated_by=db_uid,
+            )
+        )
+    else:
+        row.value = val_payload
+        row.updated_by = db_uid
+
+    await db.flush()
+    await _safe_audit(
+        db,
+        action="AGENT_KILL_SWITCH_ACTIVATED" if is_active else "AGENT_KILL_SWITCH_DEACTIVATED",
+        resource="agent_kill_switch",
+        resource_id=KILL_SWITCH_CONFIG_KEY,
+        username=actor_username,
+        user_id=db_uid,
+        details={"active": is_active, "reason": clean_reason},
+    )
+    await _safe_broadcast("agent_kill_switch_update", val_payload)
+    return val_payload
 
 
 async def get_autonomy_mode(db: Optional[AsyncSession]) -> str:
@@ -521,6 +606,10 @@ async def execute_create_operational_alert(
     actor_user_id: Optional[str] = None,
 ) -> dict[str, Any]:
     """Crea una alerta operativa real en BD y la transmite por WebSocket."""
+    ks = await get_kill_switch_state(db)
+    if ks["active"]:
+        return {"executed": False, "blocked_by_kill_switch": True, "reason": "Kill Switch de emergencia activo."}
+
     title = str(payload.get("title") or "Alerta táctica generada por Agente IA").strip()[:250]
     message = str(payload.get("message") or title).strip()[:2000]
     sev_str = str(payload.get("severity") or "high").strip().lower()
@@ -599,6 +688,10 @@ async def execute_resolve_detection(
     actor_user_id: Optional[str] = None,
 ) -> dict[str, Any]:
     """Resuelve o descarta una detección real existente en BD."""
+    ks = await get_kill_switch_state(db)
+    if ks["active"]:
+        return {"executed": False, "blocked_by_kill_switch": True, "reason": "Kill Switch de emergencia activo."}
+
     det_id = str(payload.get("detection_id") or "").strip()
     det = await db.get(Detection, det_id) if det_id else None
     if det is None:
@@ -666,6 +759,10 @@ async def execute_update_sensor_status(
     actor_user_id: Optional[str] = None,
 ) -> dict[str, Any]:
     """Actualiza el estado de un sensor real en BD y notifica por WebSocket."""
+    ks = await get_kill_switch_state(db)
+    if ks["active"]:
+        return {"executed": False, "blocked_by_kill_switch": True, "reason": "Kill Switch de emergencia activo."}
+
     sensor_ref = str(payload.get("sensor_id") or payload.get("sensor_name") or "").strip()
     sensor: Optional[Sensor] = None
     if sensor_ref:
@@ -769,9 +866,19 @@ async def propose_or_execute_action(
     trace_id: Optional[str] = None,
     risk_level: str = "high",
 ) -> dict[str, Any]:
-    """En modo `supervised` propone HITL; en modo `autonomous` ejecuta directo respetando RBAC y AuditLog."""
+    """En modo `supervised` propone HITL; en modo `autonomous` ejecuta directo respetando RBAC, Kill Switch y AuditLog."""
     if db is None:
         return {"proposed": False, "autonomous": False, "reason": "Sin sesión de base de datos."}
+
+    ks = await get_kill_switch_state(db)
+    if ks["active"]:
+        return {
+            "proposed": False,
+            "autonomous": False,
+            "executed": False,
+            "blocked_by_kill_switch": True,
+            "error": "Kill Switch de emergencia activo: acciones autónomas y mutaciones suspendidas.",
+        }
 
     required_perm = ACTION_PERMISSIONS.get(action_type, "alerts:write")
     if not has_permission(requested_role, required_perm):
@@ -929,6 +1036,11 @@ async def confirm_action(
         return "ok", data
 
     payload = dict(action.payload_json or {})
+    ks = await get_kill_switch_state(db)
+    if ks["active"]:
+        return "locked", {
+            "detail": "Kill Switch de emergencia activo: aprobación/ejecución bloqueada hasta desactivarlo."
+        }
     try:
         result = await _dispatch_action_execution(
             db,
