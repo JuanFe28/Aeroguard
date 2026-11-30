@@ -1,0 +1,730 @@
+<!DOCTYPE html>
+<html lang="es">
+<head>
+<meta charset="UTF-8">
+<title>AeroGuard · Infografía Técnica Completa</title>
+<style>
+  :root{
+    --bg:#050b16; --panel:rgba(13,28,49,.92); --panel2:rgba(18,37,62,.72);
+    --line:rgba(148,197,255,.17); --line2:rgba(148,197,255,.10);
+    --text:#eaf4ff; --muted:#a6bad0; --dim:#7690aa;
+    --cyan:#22d3ee; --blue:#60a5fa; --teal:#2dd4bf; --green:#4ade80;
+    --amber:#fbbf24; --orange:#fb923c; --red:#f87171; --violet:#a78bfa;
+    --pink:#f472b6;
+  }
+  *{box-sizing:border-box; margin:0; padding:0;}
+  html,body{background:var(--bg);}
+  body{
+    width:2400px; min-height:100vh; color:var(--text);
+    font-family:"Segoe UI","Inter","Helvetica Neue",Arial,sans-serif;
+    -webkit-font-smoothing:antialiased;
+    background:
+      radial-gradient(1200px 700px at 50% -5%, rgba(34,211,238,.13), transparent 60%),
+      radial-gradient(1000px 800px at 2% 30%, rgba(96,165,250,.09), transparent 60%),
+      radial-gradient(1000px 800px at 98% 70%, rgba(167,139,250,.09), transparent 60%),
+      linear-gradient(180deg,#06101f,#050b16 55%,#07111f);
+  }
+  body::before{
+    content:""; position:fixed; inset:0; pointer-events:none; z-index:0;
+    background-image:linear-gradient(rgba(120,170,230,.035) 1px, transparent 1px),
+                     linear-gradient(90deg, rgba(120,170,230,.035) 1px, transparent 1px);
+    background-size:48px 48px;
+    mask-image:linear-gradient(180deg, rgba(0,0,0,.7), transparent 92%);
+  }
+  .page{position:relative; z-index:1; padding:46px 56px 34px;}
+  /* HEADER */
+  header{display:flex; align-items:center; justify-content:space-between; gap:30px;}
+  .brand{display:flex; align-items:center; gap:22px;}
+  .logo{
+    width:86px; height:86px; flex:0 0 auto; display:grid; place-items:center;
+    clip-path:polygon(50% 0,95% 25%,95% 75%,50% 100%,5% 75%,5% 25%);
+    background:linear-gradient(160deg,#0e7490,#155e75 45%,#0b3b57);
+    box-shadow:0 0 40px rgba(34,211,238,.38);
+  }
+  .logo::after{content:"AG"; font-size:29px; font-weight:800; letter-spacing:.5px; color:#dffbff; text-shadow:0 0 16px rgba(34,211,238,.9);}
+  .brand h1{font-size:47px; line-height:1; letter-spacing:2.8px; font-weight:800;}
+  .brand h1 span{color:var(--cyan);}
+  .brand .sub{margin-top:10px; font-size:18px; color:var(--muted); letter-spacing:.25px;}
+  .pills{display:flex; gap:10px; flex-wrap:wrap; justify-content:flex-end; max-width:760px;}
+  .pill{
+    border:1px solid var(--line); background:rgba(12,28,48,.72); border-radius:999px;
+    padding:9px 15px; font-size:13.5px; color:#cfe4ff; white-space:nowrap;
+  }
+  .pill b{color:var(--cyan);}
+  .pill.hot{border-color:rgba(74,222,128,.45); color:#c9fbd8; background:rgba(20,83,45,.32);}
+  /* RIBBON */
+  .ribbon{
+    margin-top:24px; display:flex; align-items:center; gap:16px; flex-wrap:wrap;
+    border:1px solid rgba(74,222,128,.3); border-radius:14px;
+    background:linear-gradient(90deg, rgba(20,83,45,.40), rgba(8,47,73,.36));
+    padding:13px 20px; font-size:14.5px; color:#c9f7e8;
+  }
+  .ribbon .tag{background:#4ade80; color:#052e16; font-weight:800; font-size:11.5px; padding:5px 10px; border-radius:6px; letter-spacing:1px;}
+  .ribbon strong{color:#fff;}
+  .dotsep{color:rgba(201,247,232,.35);}
+  /* SECTION */
+  .sec{margin-top:30px; padding-top:22px; border-top:1px solid var(--line);}
+  .sec-head{display:flex; align-items:flex-end; gap:16px; margin-bottom:18px;}
+  .sec-num{
+    display:inline-grid; place-items:center; min-width:52px; height:34px; padding:0 10px;
+    border-radius:9px; font-size:12px; font-weight:800; letter-spacing:2px;
+    color:var(--acc); background:color-mix(in srgb, var(--acc) 12%, transparent);
+    border:1px solid color-mix(in srgb, var(--acc) 40%, transparent);
+  }
+  .sec-head h2{font-size:31px; letter-spacing:.6px; line-height:1.1;}
+  .sec-head .lead{margin-left:auto; max-width:980px; text-align:right; font-size:14.5px; color:var(--muted); line-height:1.45;}
+  /* CARDS / GRID */
+  .grid{display:grid; gap:18px;}
+  .g2{grid-template-columns:1fr 1fr;}
+  .g3{grid-template-columns:1fr 1fr 1fr;}
+  .g4{grid-template-columns:repeat(4,1fr);}
+  .g5{grid-template-columns:repeat(5,1fr);}
+  .card{
+    position:relative; overflow:hidden; border-radius:16px; padding:18px 20px;
+    background:linear-gradient(160deg, rgba(18,38,64,.94), rgba(9,21,38,.92));
+    border:1px solid var(--line);
+    box-shadow:0 14px 36px rgba(0,0,0,.32);
+  }
+  .card.accent{border-top:4px solid var(--acc);}
+  .card h3{font-size:17px; letter-spacing:.4px; margin-bottom:9px; color:#f3faff;}
+  .card h4{font-size:13px; letter-spacing:1.2px; text-transform:uppercase; color:var(--acc); margin-bottom:8px;}
+  .card p{font-size:14.5px; line-height:1.5; color:#c6d9ec;}
+  .card p + p{margin-top:8px;}
+  .card ul{list-style:none; display:flex; flex-direction:column; gap:7px;}
+  .card li{position:relative; padding-left:16px; font-size:14px; line-height:1.42; color:#c6d9ec;}
+  .card li::before{content:""; position:absolute; left:2px; top:7px; width:6px; height:6px; border-radius:2px; background:var(--acc); box-shadow:0 0 8px var(--acc);}
+  .card li b{color:#fff;}
+  .card li .m{color:var(--acc); font-weight:700;}
+  .muted{color:var(--dim);}
+  .small{font-size:12.5px; line-height:1.4;}
+  .tagline{
+    display:inline-block; padding:4px 9px; border-radius:999px; font-size:11.5px; font-weight:700;
+    letter-spacing:.5px; color:var(--acc); background:color-mix(in srgb, var(--acc) 12%, transparent);
+    border:1px solid color-mix(in srgb, var(--acc) 35%, transparent);
+  }
+  /* HERO */
+  .hero{display:grid; grid-template-columns:1.6fr 1fr; gap:18px; margin-top:24px;}
+  .hero-main{padding:24px 26px;}
+  .hero-main h2{font-size:26px; margin-bottom:10px;}
+  .hero-main p{font-size:16px; line-height:1.55; color:#c9dcee; max-width:1220px;}
+  .chips{display:flex; flex-wrap:wrap; gap:8px; margin-top:16px;}
+  .chip{
+    font-size:12.5px; padding:6px 11px; border-radius:999px; color:#d9f7ff;
+    background:rgba(34,211,238,.09); border:1px solid rgba(34,211,238,.28);
+  }
+  .chip.warn{color:#ffe6b0; background:rgba(251,191,36,.08); border-color:rgba(251,191,36,.3);}
+  .chip.good{color:#c9fbd8; background:rgba(74,222,128,.08); border-color:rgba(74,222,128,.3);}
+  .status-grid{display:grid; grid-template-columns:1fr 1fr; gap:10px;}
+  .status{background:rgba(148,197,255,.055); border:1px solid var(--line2); border-radius:11px; padding:11px 12px;}
+  .status .k{font-size:11px; letter-spacing:1px; text-transform:uppercase; color:var(--dim); margin-bottom:4px;}
+  .status .v{font-size:15px; font-weight:700; color:#eaf4ff;}
+  .status .v.g{color:var(--green);} .status .v.a{color:var(--amber);} .status .v.c{color:var(--cyan);}
+  .kpis{display:grid; grid-template-columns:repeat(5,1fr); gap:12px; margin-top:16px;}
+  .kpi{padding:13px 14px; border-radius:13px; background:rgba(148,197,255,.055); border:1px solid var(--line2);}
+  .kpi .v{font-size:28px; font-weight:800; color:var(--cyan); line-height:1;}
+  .kpi .l{font-size:11.5px; color:var(--dim); text-transform:uppercase; letter-spacing:.7px; margin-top:6px;}
+  /* FLOW */
+  .flow{display:flex; align-items:stretch; gap:8px; flex-wrap:wrap;}
+  .node{
+    flex:1 1 0; min-width:120px; border-radius:11px; padding:10px 11px;
+    background:rgba(34,211,238,.06); border:1px solid rgba(34,211,238,.25);
+    font-size:12.5px; line-height:1.35; color:#d9f7ff;
+  }
+  .node b{display:block; color:#fff; font-size:13px; margin-bottom:3px;}
+  .node.alt{background:rgba(167,139,250,.07); border-color:rgba(167,139,250,.28);}
+  .node.warn{background:rgba(251,191,36,.07); border-color:rgba(251,191,36,.28);}
+  .node.danger{background:rgba(248,113,113,.08); border-color:rgba(248,113,113,.3);}
+  .arrow{align-self:center; color:var(--cyan); font-size:20px; font-weight:700; flex:0 0 auto;}
+  /* TABLE */
+  table{width:100%; border-collapse:collapse; font-size:13.5px;}
+  th{font-size:11px; text-transform:uppercase; letter-spacing:.7px; color:var(--dim); text-align:left; padding:8px 9px; border-bottom:1px solid var(--line);}
+  td{padding:8px 9px; border-bottom:1px solid var(--line2); color:#c9dcee; vertical-align:top;}
+  tr:last-child td{border-bottom:none;}
+  td b{color:#fff;}
+  .num{font-variant-numeric:tabular-nums;}
+  /* MODEL CARDS */
+  .model{display:flex; flex-direction:column; min-height:250px;}
+  .model .top{display:flex; align-items:center; justify-content:space-between; gap:10px; margin-bottom:8px;}
+  .model .rank{font-size:11px; color:var(--dim); letter-spacing:1.5px;}
+  .model .name{font-size:19px; font-weight:800; color:#fff; letter-spacing:.3px;}
+  .model .q{font-size:12.8px; color:var(--muted); line-height:1.35; min-height:34px; margin-bottom:9px;}
+  .metric{display:flex; align-items:baseline; justify-content:space-between; gap:10px; padding:5px 0; border-bottom:1px dashed var(--line2); font-size:12.8px;}
+  .metric:last-child{border-bottom:none;}
+  .metric .k{color:var(--dim);}
+  .metric .v{font-weight:800; color:#fff; font-variant-numeric:tabular-nums;}
+  .metric .v.g{color:var(--green);} .metric .v.a{color:var(--amber);} .metric .v.c{color:var(--cyan);}
+  .model .role{margin-top:auto; padding-top:9px; font-size:12.4px; color:#cfe4ff; line-height:1.35;}
+  .model .role b{color:var(--acc);}
+  .prod{outline:2px solid rgba(74,222,128,.65); box-shadow:0 0 32px rgba(74,222,128,.18), 0 14px 36px rgba(0,0,0,.32);}
+  .prod .badge{position:absolute; top:-1px; right:-1px; background:#4ade80; color:#052e16; font-size:10.5px; font-weight:900; letter-spacing:1.1px; padding:5px 10px; border-bottom-left-radius:10px;}
+  /* BARS */
+  .bar{display:grid; grid-template-columns:170px 1fr 82px; align-items:center; gap:10px; font-size:12.5px; color:#c3d8eb; margin-top:7px;}
+  .bar .track{height:8px; border-radius:999px; background:rgba(148,197,255,.12); overflow:hidden;}
+  .bar .fill{height:100%; border-radius:999px; background:var(--acc); box-shadow:0 0 9px var(--acc);}
+  .bar b{text-align:right; font-size:12.5px; color:#fff; font-variant-numeric:tabular-nums;}
+  /* CALLOUT */
+  .callout{
+    margin-top:11px; padding:10px 12px; border-radius:10px; font-size:13px; line-height:1.4;
+    color:#e6f7ff; background:color-mix(in srgb, var(--acc) 9%, transparent);
+    border:1px solid color-mix(in srgb, var(--acc) 28%, transparent);
+  }
+  .callout b{color:var(--acc);}
+  /* AGENT FLOW */
+  .agentflow{display:flex; flex-direction:column; gap:7px;}
+  .astep{display:flex; align-items:flex-start; gap:10px; padding:8px 10px; border-radius:9px; background:rgba(167,139,250,.06); border:1px solid rgba(167,139,250,.22);}
+  .astep .n{flex:0 0 auto; width:22px; height:22px; border-radius:7px; display:grid; place-items:center; font-size:11px; font-weight:800; color:#0b1220; background:var(--violet);}
+  .astep .t{font-size:12.8px; line-height:1.35; color:#d9defc;}
+  .astep .t b{color:#fff;}
+  .branch{display:flex; gap:10px; margin:4px 0 4px 32px;}
+  .branch .blk{flex:1; padding:7px 9px; border-radius:8px; font-size:11.8px; color:#ffd6d6; background:rgba(248,113,113,.09); border:1px solid rgba(248,113,113,.28);}
+  /* MATURITY */
+  .mat{width:100%; border-collapse:collapse; font-size:12.5px;}
+  .mat th{text-align:left;}
+  .mat th:nth-child(n+2):nth-child(-n+6){text-align:center; width:34px;}
+  .mat td{padding:8px 7px;}
+  .mat td.lvl{text-align:center;}
+  .mat td.ev{font-size:11.5px; color:var(--muted);}
+  .dot{width:13px; height:13px; border-radius:3px; background:rgba(148,197,255,.14); display:inline-block;}
+  .dot.on{background:var(--acc); box-shadow:0 0 8px var(--acc);}
+  .dot.half{background:linear-gradient(90deg,var(--acc) 50%,rgba(148,197,255,.14) 50%);}
+  .legend{display:flex; gap:18px; align-items:center; font-size:11.5px; color:var(--dim); margin-top:9px;}
+  .legend span{display:flex; align-items:center; gap:6px;}
+  /* GALLERY */
+  .gallery{display:grid; grid-template-columns:1.2fr 1.2fr 1fr; gap:14px;}
+  .shot{border-radius:12px; overflow:hidden; border:1px solid var(--line); background:#0a1524;}
+  .shot img{display:block; width:100%; height:210px; object-fit:cover; object-position:top center; background:#07101d;}
+  .shot .cap{padding:8px 10px; font-size:11.8px; color:var(--muted); line-height:1.35;}
+  .shot .cap b{color:#fff;}
+  /* MISC */
+  .divider{height:1px; background:var(--line); margin:12px 0;}
+  .two-col{display:grid; grid-template-columns:1fr 1fr; gap:10px 24px;}
+  .list-tight{display:flex; flex-direction:column; gap:8px;}
+  .fix{display:flex; gap:10px; align-items:flex-start; font-size:12.7px; line-height:1.38; color:#c9dcee;}
+  .fix .p{flex:0 0 auto; width:42px; text-align:center; font-size:9.5px; font-weight:800; letter-spacing:.5px; padding:3px 0; border-radius:5px; background:rgba(248,113,113,.15); color:#ffb4b4; border:1px solid rgba(248,113,113,.3);}
+  .fix .p.m{background:rgba(251,191,36,.12); color:#ffe1a1; border-color:rgba(251,191,36,.3);}
+  .fix .p.l{background:rgba(96,165,250,.12); color:#bcd8ff; border-color:rgba(96,165,250,.3);}
+  .fix b{color:#fff;}
+  footer{margin-top:30px; padding-top:18px; border-top:1px solid var(--line); display:flex; justify-content:space-between; gap:30px; font-size:12.5px; color:var(--dim); line-height:1.5;}
+  footer b{color:#d8ecff;}
+  .warnbox{border-left:4px solid var(--amber); background:rgba(251,191,36,.06);}
+  .warnbox h3{color:#ffe1a1;}
+</style>
+</head>
+<body>
+<div class="page">
+
+  <header>
+    <div class="brand">
+      <div class="logo"></div>
+      <div>
+        <h1>AERO<span>GUARD</span> · C-UAS</h1>
+        <div class="sub">Resumen técnico completo del proyecto · Plataforma, minería de datos CRISP-DM y agentes de IA</div>
+      </div>
+    </div>
+    <div class="pills">
+      <div class="pill">UTS · <b>Bucaramanga</b></div>
+      <div class="pill">Versión <b>1.2.0-rc.2</b></div>
+      <div class="pill">Madurez <b>TRL 4</b></div>
+      <div class="pill hot">Actualizado 23 · 11 · 2026</div>
+    </div>
+  </header>
+
+  <div class="ribbon">
+    <span class="tag">GITHUB · LOCAL ACTUALIZADO</span>
+    <span><strong>main</strong> (auditoría 18-11) + <strong>feat/juan</strong> (22-11):</span>
+    <span class="dotsep">◆</span><span>CRISP-DM con <strong>6 modelos</strong> y validación Orange</span>
+    <span class="dotsep">◆</span><span>Agente <strong>LangGraph + RAG + Guardrails + LLMOps</strong></span>
+    <span class="dotsep">◆</span><span>Despliegue <strong>Oracle 4 GiB</strong></span>
+    <span class="dotsep">◆</span><span>Informe Word + <strong>7 capturas reales</strong></span>
+  </div>
+
+  <!-- HERO -->
+  <div class="hero">
+    <div class="card hero-main accent" style="--acc:var(--cyan)">
+      <h2>¿Qué es AeroGuard?</h2>
+      <p>
+        Plataforma académica de <b>monitoreo de objetos aéreos no autorizados</b> sobre zonas restringidas.
+        Integra telemetría multisensor, geocercas PostGIS, alertas en tiempo real, reportes verificables,
+        auditoría encadenada, <b>minería de datos predictiva</b> y un <b>agente de IA con RAG</b> para apoyar
+        decisiones humanas. Desarrollada en las <b>Unidades Tecnológicas de Santander (UTS)</b>, Colombia.
+      </p>
+      <div class="chips">
+        <span class="chip">Consola web local y en español</span>
+        <span class="chip">Datos bajo control del cliente</span>
+        <span class="chip">Trazabilidad y revisión humana</span>
+        <span class="chip warn">Prototipo de laboratorio · TRL 4</span>
+      </div>
+      <div class="kpis">
+        <div class="kpi"><div class="v">633</div><div class="l">archivos versionados</div></div>
+        <div class="kpi"><div class="v">60</div><div class="l">documentos .md</div></div>
+        <div class="kpi"><div class="v">105</div><div class="l">archivos Python</div></div>
+        <div class="kpi"><div class="v">24</div><div class="l">módulos JavaScript</div></div>
+        <div class="kpi"><div class="v">186</div><div class="l">pruebas backend</div></div>
+      </div>
+    </div>
+    <div class="card accent" style="--acc:var(--green)">
+      <h3>Estado verificado</h3>
+      <div class="status-grid">
+        <div class="status"><div class="k">Madurez</div><div class="v c">TRL 4</div></div>
+        <div class="status"><div class="k">Datos ML</div><div class="v a">Sintéticos</div></div>
+        <div class="status"><div class="k">Decisión</div><div class="v g">Humana</div></div>
+        <div class="status"><div class="k">Sensores</div><div class="v a">Simulados</div></div>
+        <div class="status"><div class="k">Visión</div><div class="v a">Experimental</div></div>
+        <div class="status"><div class="k">Neutralización</div><div class="v">No incluida</div></div>
+      </div>
+      <div class="callout" style="--acc:var(--green)">
+        <b>Rigor:</b> el sistema no neutraliza drones, no identifica pilotos y no se ha probado con hardware físico.
+      </div>
+    </div>
+  </div>
+
+  <!-- 01 PLATAFORMA -->
+  <section class="sec" style="--acc:var(--cyan)">
+    <div class="sec-head">
+      <span class="sec-num">01</span>
+      <h2>Plataforma base y arquitectura</h2>
+      <div class="lead">Un solo flujo desde la telemetría hasta la alerta y la evidencia auditable. Stack reproducible en local, Docker y Oracle Cloud.</div>
+    </div>
+
+    <div class="grid" style="grid-template-columns:1.55fr 1fr">
+      <div class="card accent" style="--acc:var(--cyan)">
+        <h4>Flujo operativo</h4>
+        <div class="flow">
+          <div class="node"><b>Sensores</b>Radar · RF · óptico · acústico · térmico · simulador</div>
+          <span class="arrow">→</span>
+          <div class="node"><b>FastAPI</b>JWT · validación · reglas · RBAC</div>
+          <span class="arrow">→</span>
+          <div class="node"><b>PostgreSQL + PostGIS</b>Detecciones · trayectorias · geocercas GiST</div>
+          <span class="arrow">→</span>
+          <div class="node"><b>WebSocket</b>Alertas en vivo · sirena crítica</div>
+          <span class="arrow">→</span>
+          <div class="node"><b>SPA / Nginx</b>Dashboard · mapa Leaflet · operador</div>
+        </div>
+        <div class="flow" style="margin-top:10px">
+          <div class="node alt"><b>RabbitMQ</b>Cola <span class="m">ai.processing</span> + cola de rechazos</div>
+          <span class="arrow">→</span>
+          <div class="node alt"><b>Servicio de IA</b>OpenCV/Pillow · YOLO opcional · experimental</div>
+          <span class="arrow">→</span>
+          <div class="node alt"><b>Resultado</b>Análisis de imagen · sin métricas de campo</div>
+          <span class="arrow">→</span>
+          <div class="node alt"><b>n8n / SOAR</b>Webhook de incidentes · revisión humana</div>
+        </div>
+        <div class="divider"></div>
+        <h4>Capacidades de la consola</h4>
+        <div class="chips">
+          <span class="chip">Dashboard</span><span class="chip">Detecciones</span><span class="chip">Trayectorias</span>
+          <span class="chip">Alertas</span><span class="chip">Zonas restringidas</span><span class="chip">Sensores</span>
+          <span class="chip">Historial</span><span class="chip">Reportes</span><span class="chip">Auditoría</span>
+          <span class="chip">Usuarios y roles</span><span class="chip">Configuración</span><span class="chip">Perfil</span>
+        </div>
+        <div class="grid g4" style="margin-top:14px">
+          <div class="kpi"><div class="v">3</div><div class="l">roles: admin · operador · analista</div></div>
+          <div class="kpi"><div class="v">~70</div><div class="l">endpoints REST</div></div>
+          <div class="kpi"><div class="v">4</div><div class="l">imágenes Docker</div></div>
+          <div class="kpi"><div class="v">3.5</div><div class="l">PostGIS + índice GiST</div></div>
+        </div>
+      </div>
+
+      <div class="card accent" style="--acc:var(--green)">
+        <h4>Seguridad y trazabilidad</h4>
+        <ul>
+          <li><b>JWT + bcrypt</b> con expiración, renovación y revocación persistente.</li>
+          <li><b>RBAC</b> por permisos en cada ruta; límite de intentos y recuperación de un solo uso.</li>
+          <li><b>Reportes PDF/Excel/CSV</b> con SHA-256 verificado al descargar y programación UTC.</li>
+          <li><b>Auditoría encadenada</b> por hash, con punto de control y verificación de integridad.</li>
+          <li><b>CSP y cabeceras</b> en Nginx; secretos fuera de Git; <span class="m">/metrics</span> con token propio.</li>
+          <li><b>Producción:</b> rechaza JWT de ejemplo, DEBUG, demo, SQLite y fallback silencioso.</li>
+          <li><b>Calidad:</b> Bandit y auditoría de dependencias en GitHub Actions.</li>
+          <li><b>Roles operativos:</b> admin configura, operador resuelve, analista consulta y audita.</li>
+          <li><b>Sesiones:</b> revocación en logout/refresh y WebSocket autenticado con permisos.</li>
+        </ul>
+        <div class="callout" style="--acc:var(--green)">
+          <b>Auditoría 18-11:</b> 10 correcciones aplicadas y 51/51 casos E2E aprobados en SQLite y PostgreSQL.
+        </div>
+      </div>
+    </div>
+  </section>
+
+  <!-- 02 CRISP-DM -->
+  <section class="sec" style="--acc:var(--teal)">
+    <div class="sec-head">
+      <span class="sec-num">02</span>
+      <h2>Metodología CRISP-DM · 6 fases</h2>
+      <div class="lead">Pipeline reproducible con limpieza compartida entre Python y Orange, control estricto de data leakage y validación contra un lote ciego independiente.</div>
+    </div>
+
+    <div class="grid" style="grid-template-columns:repeat(6,1fr)">
+      <div class="card accent" style="--acc:var(--teal)"><h3>1 · Negocio</h3><p class="small">5 preguntas: amenaza, riesgo continuo, probabilidad de geocerca, perfiles de vuelo y pronóstico táctico.</p></div>
+      <div class="card accent" style="--acc:var(--teal)"><h3>2 · Datos</h3><p class="small">21 variables: 20 de telemetría + <b>risk_score</b> derivado. Calidad inyectada 80/10/10.</p></div>
+      <div class="card accent" style="--acc:var(--teal)"><h3>3 · Preparación</h3><p class="small">Deduplicación, tokens corruptos, outliers físicos, imputación robusta y split 80/20 antes de escalar.</p></div>
+      <div class="card accent" style="--acc:var(--teal)"><h3>4 · Modelado</h3><p class="small">Regresión Lineal, Logística, K-Means, Árbol, Random Forest y ARIMA(1,1,1).</p></div>
+      <div class="card accent" style="--acc:var(--teal)"><h3>5 · Evaluación</h3><p class="small">Test interno 20 % + Lote 2 ciego de 104.400 registros. Métricas persistidas en JSON.</p></div>
+      <div class="card accent" style="--acc:var(--teal)"><h3>6 · Despliegue</h3><p class="small">Artefacto JSON en FastAPI, dashboard y 4 reglas de conocimiento accionables.</p></div>
+    </div>
+
+    <div class="grid" style="grid-template-columns:1.25fr 1fr; margin-top:18px">
+      <div class="card accent" style="--acc:var(--teal)">
+        <h4>Calidad y volumen de datos</h4>
+        <div class="grid g3" style="gap:12px">
+          <div class="kpi"><div class="v">125.000 → 108.750</div><div class="l">Lote 1: brutos → limpios</div></div>
+          <div class="kpi"><div class="v">120.000 → 104.400</div><div class="l">Lote 2 independiente</div></div>
+          <div class="kpi"><div class="v">21</div><div class="l">variables analíticas</div></div>
+        </div>
+        <div class="grid g4" style="margin-top:12px">
+          <div class="status"><div class="k">Duplicados</div><div class="v a">3.750 · 3,0 %</div></div>
+          <div class="status"><div class="k">Outliers</div><div class="v a">12.500 · 10 %</div></div>
+          <div class="status"><div class="k">Nulos imputados</div><div class="v a">8.750</div></div>
+          <div class="status"><div class="k">Celdas corruptas</div><div class="v a">1.096</div></div>
+        </div>
+        <div class="callout" style="--acc:var(--teal)">
+          <b>Zero data leakage:</b> 87.000 entrenamiento / 21.750 prueba. El escalador, los encoders y los imputadores se ajustan solo con entrenamiento.
+        </div>
+      </div>
+
+      <div class="card accent" style="--acc:var(--teal)">
+        <h4>Distribución del target y validación</h4>
+        <table>
+          <tr><th>Clase</th><th>Lote 1 limpio</th><th>Lote 2 limpio</th></tr>
+          <tr><td><b>MEDIUM</b></td><td class="num">40.395</td><td class="num">38.902</td></tr>
+          <tr><td><b>HIGH</b></td><td class="num">37.121</td><td class="num">35.496</td></tr>
+          <tr><td><b>LOW</b></td><td class="num">22.325</td><td class="num">21.459</td></tr>
+          <tr><td><b>CRITICAL</b></td><td class="num">8.909</td><td class="num">8.543</td></tr>
+        </table>
+        <div class="divider"></div>
+        <div class="two-col small">
+          <div><b style="color:#fff">Calidad inyectada</b><br>80 % nominal · 10 % outliers extremos · 10 % datos sucios (3,5 % nulos, 3,5 % corruptos, 3 % duplicados).</div>
+          <div><b style="color:#fff">Validación externa</b><br>Lote 2 nunca participa en el ajuste: se usa como prueba ciega para medir generalización.</div>
+        </div>
+      </div>
+    </div>
+  </section>
+
+  <!-- 03 MODELOS -->
+  <section class="sec" style="--acc:var(--amber)">
+    <div class="sec-head">
+      <span class="sec-num">03</span>
+      <h2>Benchmark de los 6 modelos predictivos</h2>
+      <div class="lead">Entrenamiento sobre 108.750 registros limpios y validación interna (21.750) + Lote 2 ciego (104.400). El Random Forest compacto pasa a producción.</div>
+    </div>
+
+    <div class="grid g3">
+      <div class="card accent model" style="--acc:var(--amber)">
+        <div class="top"><span class="rank">MODELO 01 · REGRESIÓN</span><span class="tagline">API / UI</span></div>
+        <div class="name">Regresión Lineal</div>
+        <div class="q">¿Cuál es el puntaje continuo de riesgo cinemático <b>risk_score</b> (0–100)?</div>
+        <div class="metric"><span class="k">Test interno · R²</span><span class="v g">0,9356</span></div>
+        <div class="metric"><span class="k">MAE · RMSE</span><span class="v">4,24 · 5,49</span></div>
+        <div class="metric"><span class="k">Lote 2 · R²</span><span class="v g">0,9350</span></div>
+        <div class="metric"><span class="k">Orange · CV 5 folds R²</span><span class="v">0,927</span></div>
+        <div class="role"><b>Decisión:</b> prioriza la cola de atención en un continuo 0–100. No usa <span class="m">threat_level</span>.</div>
+      </div>
+
+      <div class="card accent model" style="--acc:var(--amber)">
+        <div class="top"><span class="rank">MODELO 02 · CLASIFICACIÓN</span><span class="tagline">Calibrador</span></div>
+        <div class="name">Regresión Logística</div>
+        <div class="q">¿Probabilidad de alto riesgo / violación de geocerca y umbral F1 óptimo?</div>
+        <div class="metric"><span class="k">ROC-AUC</span><span class="v c">0,9689</span></div>
+        <div class="metric"><span class="k">Umbral · F1</span><span class="v">0,40 · 0,8821</span></div>
+        <div class="metric"><span class="k">Precisión · Recall</span><span class="v">0,8565 · 0,9094</span></div>
+        <div class="metric"><span class="k">Multiclase 4 clases</span><span class="v a">80,64 %</span></div>
+        <div class="role"><b>Decisión:</b> calibrador binario con umbral 0,40. Descartado como clasificador multiclase frente a árboles.</div>
+      </div>
+
+      <div class="card accent model" style="--acc:var(--amber)">
+        <div class="top"><span class="rank">MODELO 03 · NO SUPERVISADO</span><span class="tagline">Perfiles</span></div>
+        <div class="name">K-Means · k = 4</div>
+        <div class="q">¿Qué perfiles cinemáticos de vuelo emergen sin etiquetas previas?</div>
+        <div class="metric"><span class="k">Silhouette</span><span class="v c">0,2623</span></div>
+        <div class="metric"><span class="k">Inercia</span><span class="v">124.517,6</span></div>
+        <div class="metric"><span class="k">Variables</span><span class="v">distancia · altitud · velocidad</span></div>
+        <div class="metric"><span class="k">Uso</span><span class="v">asignación por centroides</span></div>
+        <div class="role"><b>Decisión:</b> etiqueta en vivo el perfil del contacto. Las 7 variables originales bajaban el Silhouette a 0,0938.</div>
+      </div>
+
+      <div class="card accent model" style="--acc:var(--amber)">
+        <div class="top"><span class="rank">MODELO 04 · CLASIFICACIÓN</span><span class="tagline">Explicable</span></div>
+        <div class="name">Árbol de Decisión</div>
+        <div class="q">¿Qué reglas jerárquicas auditables clasifican <b>threat_level</b>?</div>
+        <div class="metric"><span class="k">Accuracy test</span><span class="v">94,23 %</span></div>
+        <div class="metric"><span class="k">F1 ponderado · macro</span><span class="v">0,9422 · 0,9376</span></div>
+        <div class="metric"><span class="k">Lote 2 · Accuracy</span><span class="v">94,17 %</span></div>
+        <div class="metric"><span class="k">Orange · CA · AUC</span><span class="v">95,3 % · 0,991</span></div>
+        <div class="role"><b>Decisión:</b> modelo secundario explicable para auditoría visual y <span class="m">Tree Viewer</span> en Orange. Profundidad 12.</div>
+      </div>
+
+      <div class="card accent model prod" style="--acc:var(--green)">
+        <span class="badge">PRODUCCIÓN</span>
+        <div class="top"><span class="rank">MODELO 05 · ENSAMBLE</span><span class="tagline" style="--acc:var(--green)">Seleccionado</span></div>
+        <div class="name">Random Forest</div>
+        <div class="q">¿Qué ensamble logra la clasificación multiclase más precisa y estable?</div>
+        <div class="metric"><span class="k">100 árboles · Accuracy</span><span class="v g">95,95 %</span></div>
+        <div class="metric"><span class="k">12 árboles runtime</span><span class="v g">95,08 %</span></div>
+        <div class="metric"><span class="k">Lote 2 · 100 / 12</span><span class="v g">95,95 % / 95,19 %</span></div>
+        <div class="metric"><span class="k">Orange · CA · AUC</span><span class="v">95,4 % · 0,995</span></div>
+        <div class="role"><b>Decisión:</b> +14,44 pp frente a Logística multiclase. JSON de <b>862,4 KB</b>, <b>100 % paridad</b> y <b>&lt; 2 ms</b> con Python + NumPy.</div>
+      </div>
+
+      <div class="card accent model" style="--acc:var(--amber)">
+        <div class="top"><span class="rank">MODELO 06 · SERIE TEMPORAL</span><span class="tagline">14 días</span></div>
+        <div class="name">ARIMA (1,1,1)</div>
+        <div class="q">¿Cuántos picos diarios HIGH/CRITICAL se esperan en los próximos 14 días?</div>
+        <div class="metric"><span class="k">AIC</span><span class="v">1.897,79</span></div>
+        <div class="metric"><span class="k">MAE · RMSE</span><span class="v">10,09 · 12,90</span></div>
+        <div class="metric"><span class="k">MAPE</span><span class="v g">6,77 %</span></div>
+        <div class="metric"><span class="k">Pico 14 días · IC 95 %</span><span class="v c">151,77 · 128,02–175,51</span></div>
+        <div class="role"><b>Decisión:</b> tendencia y planificación de cobertura en <span class="m">/api/v1/predictions/forecast</span>. Split cronológico 243d/61d.</div>
+      </div>
+    </div>
+
+    <div class="grid" style="grid-template-columns:1.35fr 1fr; margin-top:18px">
+      <div class="card accent" style="--acc:var(--amber)">
+        <h4>Perfiles operativos descubiertos por K-Means</h4>
+        <table>
+          <tr><th>Clúster</th><th>Etiqueta táctica</th><th>Dist. media</th><th>Alt. media</th><th>Vel. media</th><th>% HIGH/CRIT</th><th>Partic.</th></tr>
+          <tr><td><b>C3</b></td><td>Aproximación cercana al perímetro</td><td class="num">469,9 m</td><td class="num">157,6 m</td><td class="num">8,8 m/s</td><td class="num"><b>57,81 %</b></td><td class="num">25,67 %</td></tr>
+          <tr><td><b>C1</b></td><td>Sobrevuelo elevado (sobre cota 120 m)</td><td class="num">1.067,3 m</td><td class="num">217,6 m</td><td class="num">23,7 m/s</td><td class="num"><b>61,52 %</b></td><td class="num">24,45 %</td></tr>
+          <tr><td><b>C0</b></td><td>Tránsito rápido perimetral</td><td class="num">879,8 m</td><td class="num">72,2 m</td><td class="num">23,5 m/s</td><td class="num">43,57 %</td><td class="num">24,64 %</td></tr>
+          <tr><td><b>C2</b></td><td>Vuelo distante / baja energía</td><td class="num">1.515,6 m</td><td class="num">132,1 m</td><td class="num">9,0 m/s</td><td class="num">6,78 %</td><td class="num">25,24 %</td></tr>
+        </table>
+        <div class="callout" style="--acc:var(--amber)">
+          <b>Lectura táctica:</b> C1 y C3 concentran los eventos de mayor severidad; C2 es el régimen de menor energía y menor riesgo.
+        </div>
+      </div>
+
+      <div class="card accent" style="--acc:var(--amber)">
+        <h4>Reglas de conocimiento accionables</h4>
+        <ul>
+          <li><b>Proximidad + velocidad</b> (n=1.237): &lt;150 m, &gt;20 m/s y patrón Directo/Evasivo → <b>87,8 % CRITICAL</b> vs 8,2 % base.</li>
+          <li><b>Techo 120 m + no comerciales</b> (n=20.747): &gt;120 m y diy_custom/fixed_wing → <b>69,9 % HIGH/CRITICAL</b> vs 35,8 % (<b>+34,1 pp</b>).</li>
+          <li><b>Filtrado de aves</b> (n=8.761): <b>100 %</b> de <span class="m">bird_false_pos</span> corresponde a LOW.</li>
+          <li><b>Potencia RF</b> (n=23.217): señal &gt; -50 dBm → <b>53,2 % HIGH/CRITICAL</b> vs 39,4 %.</li>
+        </ul>
+        <div class="divider"></div>
+        <div class="two-col small">
+          <div><b style="color:#fff">Orange 3.41</b><br>18 widgets · 17 conexiones · 7 capturas reales. RF 95,4 % CA / AUC 0,995; Árbol 95,3 %; Logística normalizada 80,4 %.</div>
+          <div><b style="color:#fff">Artefacto productivo</b><br>862,4 KB · Random Forest de 12 árboles · 100 % de paridad · inferencia &lt; 2 ms · solo Python estándar + NumPy.</div>
+        </div>
+      </div>
+    </div>
+  </section>
+
+  <!-- 04 AGENTES -->
+  <section class="sec" style="--acc:var(--violet)">
+    <div class="sec-head">
+      <span class="sec-num">04</span>
+      <h2>Agentes de IA en producción</h2>
+      <div class="lead">Un agente no es un chatbot: es LLM + herramientas + memoria + bucle de decisión, acotado por guardrails y políticas C-UAS.</div>
+    </div>
+
+    <div class="grid" style="grid-template-columns:1.05fr 1fr 0.9fr">
+      <div class="card accent" style="--acc:var(--violet)">
+        <h4>Grafo LangGraph · 8 nodos</h4>
+        <div class="agentflow">
+          <div class="astep"><span class="n">1</span><div class="t"><b>perceive</b> · carga sesión y mensajes persistentes</div></div>
+          <div class="astep"><span class="n">2</span><div class="t"><b>guardrail_in</b> · prompt injection, secretos, política y RBAC</div></div>
+          <div class="branch"><div class="blk">si bloquea → <b>finalize_blocked</b> y traza</div></div>
+          <div class="astep"><span class="n">3</span><div class="t"><b>retrieve_rag</b> · Qdrant + reranking híbrido + citas</div></div>
+          <div class="astep"><span class="n">4</span><div class="t"><b>plan_and_tools</b> · goal agent, ML, BD y SOAR</div></div>
+          <div class="astep"><span class="n">5</span><div class="t"><b>reason_llm</b> · DeepSeek API o fallback determinista</div></div>
+          <div class="astep"><span class="n">6</span><div class="t"><b>guardrail_out</b> · esquema Pydantic, anti-cinético y grounding</div></div>
+          <div class="astep"><span class="n">7</span><div class="t"><b>persist_and_trace</b> · AgentMessage + AgentTrace + métricas</div></div>
+        </div>
+        <div class="callout" style="--acc:var(--violet)">
+          <b>Salida obligatoria:</b> <span class="m">human_review_required = true</span>. El agente recomienda; el operador decide.
+        </div>
+      </div>
+
+      <div class="card accent" style="--acc:var(--violet)">
+        <h4>Componentes verificables</h4>
+        <ul>
+          <li><b>LLM:</b> DeepSeek API compatible OpenAI + fallback determinista si no hay clave, hay error o expira el timeout.</li>
+          <li><b>RAG:</b> Qdrant embebido, embeddings de <b>512 dimensiones</b> en NumPy, 4 documentos C-UAS, sin torch ni sentence-transformers.</li>
+          <li><b>Herramientas:</b> <span class="m">evaluate_goal_agent</span>, <span class="m">predict_telemetry_ml</span>, <span class="m">get_incursion_forecast</span>, <span class="m">get_operational_snapshot</span>, <span class="m">search_cuas_knowledge</span>.</li>
+          <li><b>Memoria:</b> <span class="m">AgentSession</span>, <span class="m">AgentMessage</span> y colección vectorial persistente.</li>
+          <li><b>Guardrails IN/OUT:</b> anti-inyección, RBAC, anti-cinético, secretos, esquema estricto y grounding.</li>
+          <li><b>Interoperabilidad:</b> REST v1 + <b>MCP JSON-RPC 2.0</b> con las mismas herramientas y permisos.</li>
+        </ul>
+        <div class="divider"></div>
+        <h4>Corpus RAG C-UAS · 4 documentos</h4>
+        <div class="chips">
+          <span class="chip">01 · Protocolos operativos C-UAS</span>
+          <span class="chip">02 · Geocercas Colombia</span>
+          <span class="chip">03 · Conocimiento CRISP-DM/ML</span>
+          <span class="chip">04 · Guía de operación</span>
+        </div>
+        <div class="callout" style="--acc:var(--violet)">
+          <b>MCP 2024-11-05:</b> initialize, tools/list y tools/call reutilizan exactamente las mismas 5 herramientas y el control RBAC.
+        </div>
+        <div class="callout" style="--acc:var(--violet)">
+          <b>Restricción Oracle:</b> sin torch ni sentence-transformers; Qdrant embebido y embeddings NumPy de 512 dimensiones.
+        </div>
+      </div>
+
+      <div class="card accent" style="--acc:var(--violet)">
+        <h4>LLMOps y observabilidad</h4>
+        <div class="grid g2" style="gap:8px">
+          <div class="status"><div class="k">Sesiones</div><div class="v">persistentes</div></div>
+          <div class="status"><div class="k">Trazas</div><div class="v">por nodo</div></div>
+          <div class="status"><div class="k">Tokens</div><div class="v">estimados</div></div>
+          <div class="status"><div class="k">Latencia</div><div class="v">total + nodo</div></div>
+        </div>
+        <div class="divider"></div>
+        <div class="small"><b style="color:#fff">Métricas Prometheus:</b> requests, latencia, bloqueos por guardrail, hits RAG y tokens. <b style="color:#fff">Grafana:</b> 3 paneles y 2 alertas (bloqueos altos y latencia alta).</div>
+        <div class="divider"></div>
+        <div class="small"><b style="color:#fff">Endpoints:</b><br><span class="m">POST /agent/query</span><br><span class="m">GET /agent/sessions</span><br><span class="m">GET /agent/traces</span><br><span class="m">GET /agent/llmops/summary</span><br><span class="m">POST /agent/rag/reindex</span><br><span class="m">POST /agent/mcp</span></div>
+        <div class="small" style="margin-top:9px">Exportadores opcionales no bloqueantes: LangSmith u OpenTelemetry OTLP.</div>
+        <div class="callout" style="--acc:var(--violet)"><b>7 propiedades</b> del agente y <b>9 tipos</b> documentados en la arquitectura.</div>
+      </div>
+    </div>
+  </section>
+
+  <!-- 05 CALIDAD -->
+  <section class="sec" style="--acc:var(--green)">
+    <div class="sec-head">
+      <span class="sec-num">05</span>
+      <h2>Calidad, seguridad y auditoría</h2>
+      <div class="lead">Evidencia reproducida en un entorno limpio: pruebas funcionales, navegador, WebSocket, cobertura, análisis estático, dependencias y Docker.</div>
+    </div>
+
+    <div class="grid" style="grid-template-columns:1.05fr 1fr">
+      <div class="card accent" style="--acc:var(--green)">
+        <h4>Resultados de la auditoría 18-11-2026</h4>
+        <div class="grid g3" style="gap:10px">
+          <div class="kpi"><div class="v">186</div><div class="l">pruebas backend + 10 subpruebas</div></div>
+          <div class="kpi"><div class="v">74,8 %</div><div class="l">cobertura de líneas</div></div>
+          <div class="kpi"><div class="v">51/51</div><div class="l">casos E2E Chromium</div></div>
+          <div class="kpi"><div class="v">74,47 ms</div><div class="l">P95 WebSocket · 100 clientes</div></div>
+          <div class="kpi"><div class="v">0</div><div class="l">pérdidas en 1.000 eventos</div></div>
+          <div class="kpi"><div class="v">0</div><div class="l">Bandit medio / alto</div></div>
+        </div>
+        <div class="divider"></div>
+        <div class="two-col small">
+          <div><b style="color:#fff">Navegador:</b> 51 casos en escritorio, tablet y móvil, tanto en SQLite como detrás de Nginx con PostgreSQL.</div>
+          <div><b style="color:#fff">Dependencias:</b> <span class="m">pip-audit</span> y <span class="m">npm audit</span> sin avisos conocidos; <span class="m">pip check</span> consistente.</div>
+          <div><b style="color:#fff">Estático:</b> 61 archivos Python, 16 módulos JS, 11 pruebas JS y 56 avisos bajos de Bandit.</div>
+          <div><b style="color:#fff">Docker:</b> 4 imágenes construidas; Nginx, FastAPI, PostGIS 3.5 y RabbitMQ arrancaron en el proyecto privado de QA.</div>
+        </div>
+      </div>
+
+      <div class="card accent" style="--acc:var(--green)">
+        <h4>10 correcciones aplicadas en la auditoría</h4>
+        <div class="list-tight">
+          <div class="fix"><span class="p">ALTA</span><span><b>Sesiones concurrentes:</b> login y refresh leen hash + versión en una sola consulta para no emitir un JWT nuevo desde una autenticación anterior.</span></div>
+          <div class="fix"><span class="p">ALTA</span><span><b>Nginx:</b> el log de acceso omite la query del WebSocket; se eliminaron 50 entradas con parámetro de sesión.</span></div>
+          <div class="fix"><span class="p">ALTA</span><span><b>Dependencias:</b> actualización de <span class="m">dnspython</span> y <span class="m">opentelemetry-api</span>; <span class="m">pip</span> explícito en CI.</span></div>
+          <div class="fix"><span class="p">MEDIA</span><span><b>Reportes:</b> CSV, Excel y PDF usan la alerta como registro principal e incluyen alertas manuales.</span></div>
+          <div class="fix"><span class="p">MEDIA</span><span><b>WebSocket:</b> envío de sensores exige <span class="m">sensors:read</span> y descarta JSON que no sea objeto.</span></div>
+          <div class="fix"><span class="p">MEDIA</span><span><b>Imágenes:</b> dimensiones excesivas devuelven HTTP 400 en el servicio independiente.</span></div>
+          <div class="fix"><span class="p">MEDIA</span><span><b>Interfaz:</b> contraste de etiquetas de zonas y coordenadas válidas en el ecuador o meridiano cero.</span></div>
+          <div class="fix"><span class="p">MEDIA</span><span><b>QA PostgreSQL:</b> límite de intentos alineado con SQLite; producción conserva su valor.</span></div>
+          <div class="fix"><span class="p">MEDIA</span><span><b>Publicación:</b> verificación por digest y serialización de ejecuciones por versión.</span></div>
+          <div class="fix"><span class="p">BAJA</span><span><b>ESLint:</b> 17 errores corregidos, linter y prueba del servicio HTTP añadidos a CI.</span></div>
+        </div>
+      </div>
+    </div>
+  </section>
+
+  <!-- 06 DESPLIEGUE -->
+  <section class="sec" style="--acc:var(--orange)">
+    <div class="sec-head">
+      <span class="sec-num">06</span>
+      <h2>Despliegue y madurez digital</h2>
+      <div class="lead">Del portátil a Oracle Cloud dentro de 4 GiB RAM / 2 vCPU, con imágenes fijadas por digest y observabilidad LLMOps.</div>
+    </div>
+
+    <div class="grid" style="grid-template-columns:1.15fr 1fr">
+      <div class="card accent" style="--acc:var(--orange)">
+        <h4>Entornos y artefactos</h4>
+        <div class="flow">
+          <div class="node warn"><b>Local</b>SQLite + datos de ejemplo · <span class="m">expo_local.py</span></div>
+          <span class="arrow">→</span>
+          <div class="node warn"><b>Docker Compose</b>PostgreSQL/PostGIS · RabbitMQ · Nginx</div>
+          <span class="arrow">→</span>
+          <div class="node warn"><b>Servidor privado</b>Docker rootless · túnel SSH · respaldo verificado</div>
+          <span class="arrow">→</span>
+          <div class="node warn"><b>GHCR</b>1.2.0-rc.2 fijada por digest</div>
+        </div>
+        <div class="divider"></div>
+        <h4>Presupuesto Oracle Cloud · 4 GiB / 2 vCPU</h4>
+        <table>
+          <tr><th>Servicio</th><th>RAM</th><th>vCPU</th><th>Red</th></tr>
+          <tr><td><b>postgres</b> · PostGIS 16-3.5</td><td class="num">768 MiB</td><td class="num">0,50</td><td>interna</td></tr>
+          <tr><td><b>rabbitmq</b> · 4.3.6</td><td class="num">384 MiB</td><td class="num">0,30</td><td>interna</td></tr>
+          <tr><td><b>backend</b> · FastAPI + LangGraph + Qdrant</td><td class="num">1.024 MiB</td><td class="num">0,85</td><td>interna + egress</td></tr>
+          <tr><td><b>frontend</b> · Nginx SPA</td><td class="num">128 MiB</td><td class="num">0,15</td><td>127.0.0.1:8080</td></tr>
+          <tr><td><b>Total base</b></td><td class="num"><b>2.304 MiB</b></td><td class="num"><b>1,80</b></td><td>4 servicios</td></tr>
+          <tr><td><b>+ Prometheus + Grafana</b></td><td class="num"><b>2.816 MiB</b></td><td class="num"><b>2,30</b></td><td>bajo el techo</td></tr>
+        </table>
+        <div class="callout" style="--acc:var(--orange)">
+          <b>Opcionales:</b> qdrant externo 256 MiB · ai-worker 512 MiB · túnel Cloudflare 96 MiB. Backend read-only, <span class="m">cap_drop: ALL</span> y <span class="m">no-new-privileges</span>.
+        </div>
+      </div>
+
+      <div class="card accent" style="--acc:var(--orange)">
+        <h4>Matriz de madurez · 6 dimensiones × 5 niveles</h4>
+        <table class="mat">
+          <tr><th>Dimensión</th><th>1</th><th>2</th><th>3</th><th>4</th><th>5</th><th>Evidencia actual</th></tr>
+          <tr><td><b>Estrategia y gobierno</b></td><td class="lvl"></td><td class="lvl"></td><td class="lvl"><i class="dot on"></i></td><td class="lvl"></td><td class="lvl"></td><td class="ev">Visión C-UAS, KPIs y rigor TRL/ético</td></tr>
+          <tr><td><b>Personas y cultura</b></td><td class="lvl"></td><td class="lvl"></td><td class="lvl"><i class="dot on"></i></td><td class="lvl"></td><td class="lvl"></td><td class="ev">RBAC Admin/Operador/Analista y revisión humana</td></tr>
+          <tr><td><b>Procesos</b></td><td class="lvl"></td><td class="lvl"></td><td class="lvl"><i class="dot on"></i></td><td class="lvl"></td><td class="lvl"></td><td class="ev">CRISP-DM, QA E2E, respaldo y reportes programados</td></tr>
+          <tr><td><b>Datos</b></td><td class="lvl"></td><td class="lvl"></td><td class="lvl"><i class="dot on"></i></td><td class="lvl"></td><td class="lvl"></td><td class="ev">PostGIS + limpieza sin leakage + Orange</td></tr>
+          <tr><td><b>Tecnología IA</b></td><td class="lvl"></td><td class="lvl"></td><td class="lvl"><i class="dot on"></i></td><td class="lvl"><i class="dot half"></i></td><td class="lvl"></td><td class="ev">6 modelos + agente LangGraph, RAG y Guardrails</td></tr>
+          <tr><td><b>Valor de negocio</b></td><td class="lvl"></td><td class="lvl"><i class="dot on"></i></td><td class="lvl"><i class="dot half"></i></td><td class="lvl"></td><td class="lvl"></td><td class="ev">Aves 100 % filtradas y priorización de riesgo</td></tr>
+        </table>
+        <div class="legend"><span><i class="dot on"></i> Nivel consolidado</span><span><i class="dot half"></i> En transición</span><span><i class="dot"></i> Pendiente</span></div>
+        <div class="divider"></div>
+        <div class="grid g3" style="gap:10px">
+          <div class="kpi"><div class="v">3</div><div class="l">nivel principal consolidado</div></div>
+          <div class="kpi"><div class="v">3–4</div><div class="l">tecnología IA</div></div>
+          <div class="kpi"><div class="v">2–3</div><div class="l">valor de negocio</div></div>
+        </div>
+        <div class="callout" style="--acc:var(--orange)">
+          <b>TRL 4:</b> componentes validados en laboratorio. Ruta: fuente real → validación ciega → piloto supervisado <b>TRL 5-6</b>.
+        </div>
+      </div>
+    </div>
+  </section>
+
+  <!-- 07 EVIDENCIAS -->
+  <section class="sec" style="--acc:var(--blue)">
+    <div class="sec-head">
+      <span class="sec-num">07</span>
+      <h2>Evidencias y entregables</h2>
+      <div class="lead">Todo el trabajo queda trazado en el repositorio: código, documentos, figuras, flujos de Orange, datasets y artefactos de modelo.</div>
+    </div>
+
+    <div class="gallery">
+      <div class="shot"><img src="../../data_mining/reports/figures/10_comparativa_6_modelos_resumen.png" alt="Comparativa de 6 modelos"><div class="cap"><b>Figura 10.</b> Comparativa visual de los 6 modelos frente a la meta académica del 92 %.</div></div>
+      <div class="shot"><img src="../../data_mining/orange/capturas/captura_01_canvas_completo.png" alt="Canvas Orange"><div class="cap"><b>Captura 1.</b> Lienzo completo del flujo CRISP-DM en Orange 3.41: 18 widgets y 17 conexiones.</div></div>
+      <div class="shot"><img src="../../data_mining/orange/capturas/captura_05_matriz_confusion_y_arbol.png" alt="Matriz de confusión y árbol"><div class="cap"><b>Captura 5.</b> Matriz de confusión de Random Forest y reglas del árbol de decisión.</div></div>
+    </div>
+
+    <div class="grid g5" style="margin-top:16px">
+      <div class="kpi"><div class="v">10</div><div class="l">figuras analíticas</div></div>
+      <div class="kpi"><div class="v">7</div><div class="l">capturas Orange</div></div>
+      <div class="kpi"><div class="v">18</div><div class="l">widgets · 17 conexiones</div></div>
+      <div class="kpi"><div class="v">2,1 MB</div><div class="l">informe Word .docx</div></div>
+      <div class="kpi"><div class="v">862 KB</div><div class="l">artefacto predictivo JSON</div></div>
+    </div>
+
+    <div class="grid g3" style="margin-top:16px">
+      <div class="card accent" style="--acc:var(--blue)"><h3>Documentación</h3><p class="small">60 documentos: resumen ejecutivo, propuesta, TRL, arquitectura, manual de usuario, operación, CRISP-DM, agentes, Oracle y auditorías fechadas.</p></div>
+      <div class="card accent" style="--acc:var(--blue)"><h3>Datos y modelos</h3><p class="small">3 datasets <span class="m">.csv.gz</span> para Orange, <span class="m">comparativa_6_modelos.json</span>, <span class="m">reglas_conocimiento.json</span>, <span class="m">resumen_limpieza.json</span> y el artefacto productivo.</p></div>
+      <div class="card accent" style="--acc:var(--blue)"><h3>Pruebas y despliegue</h3><p class="small">22 archivos de pruebas backend, 5 de frontend/E2E, 51 casos Chromium, 4 imágenes Docker, CI en GitHub Actions y guía Oracle Cloud.</p></div>
+    </div>
+  </section>
+
+  <!-- FOOTER -->
+  <footer>
+    <div style="max-width:1500px">
+      <b>Límites declarados:</b> los datasets de minería son <b>sintéticos</b>; las métricas demuestran consistencia metodológica y recuperación de patrones, no desempeño con drones o sensores físicos reales. La visión artificial es experimental, no hay sensores físicos integrados, no se neutralizan drones y una sola instancia de backend no se ha escalado horizontalmente.
+      <br><b>Siguiente paso:</b> integrar una fuente real autorizada, validar con un conjunto de prueba independiente y ejecutar un piloto supervisado con revisión humana.
+    </div>
+    <div style="text-align:right; white-space:nowrap">
+      Fuentes: README · docs/MINERIA_DATOS_CRISP_DM.md · docs/ARQUITECTURA_AGENTES_IA.md<br>
+      docs/auditoria-2026-11-18 · deploy/ORACLE_CLOUD.md · CHANGELOG · repositorio GitHub
+    </div>
+  </footer>
+</div>
+</body>
+</html>

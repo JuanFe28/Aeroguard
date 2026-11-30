@@ -1,0 +1,393 @@
+﻿<!DOCTYPE html>
+<html lang="es">
+<head>
+<meta charset="UTF-8">
+<title>AeroGuard · Mapa Mental del Proyecto</title>
+<style>
+  :root{
+    --bg:#050b16; --bg2:#081426; --panel:rgba(12,26,45,.92); --panel2:rgba(16,33,56,.88);
+    --line:rgba(148,197,255,.18); --text:#eaf4ff; --muted:#9fb4cc; --dim:#6f89a6;
+    --cyan:#22d3ee; --blue:#60a5fa; --teal:#2dd4bf; --green:#4ade80; --amber:#fbbf24;
+    --orange:#fb923c; --red:#f87171; --violet:#a78bfa; --pink:#f472b6;
+  }
+  *{box-sizing:border-box; margin:0; padding:0;}
+  html,body{background:var(--bg);}
+  body{
+    width:2200px; min-height:1640px; position:relative; overflow:hidden;
+    font-family:"Segoe UI","Inter","Helvetica Neue",Arial,sans-serif;
+    color:var(--text); -webkit-font-smoothing:antialiased;
+  }
+  .canvas{
+    position:relative; width:2200px; height:1640px;
+    background:
+      radial-gradient(1100px 700px at 50% 50%, rgba(34,211,238,.10), transparent 62%),
+      radial-gradient(900px 600px at 8% 4%, rgba(96,165,250,.10), transparent 60%),
+      radial-gradient(900px 650px at 94% 96%, rgba(167,139,250,.10), transparent 60%),
+      linear-gradient(180deg,#06101f 0%, #050b16 46%, #070f1c 100%);
+  }
+  .grid{
+    position:absolute; inset:0; opacity:.45;
+    background-image:linear-gradient(rgba(120,170,230,.055) 1px, transparent 1px),
+                     linear-gradient(90deg, rgba(120,170,230,.055) 1px, transparent 1px);
+    background-size:44px 44px;
+    mask-image:radial-gradient(ellipse at 50% 46%, #000 40%, transparent 88%);
+  }
+  .scan{
+    position:absolute; inset:0; pointer-events:none;
+    background:repeating-linear-gradient(0deg, rgba(255,255,255,.012) 0 1px, transparent 1px 4px);
+  }
+  /* ---------- HEADER ---------- */
+  header{
+    position:absolute; left:44px; right:44px; top:30px; height:88px;
+    display:flex; align-items:center; justify-content:space-between; z-index:5;
+  }
+  .brand{display:flex; align-items:center; gap:20px;}
+  .logo{
+    width:74px; height:74px; position:relative; flex:0 0 auto;
+    display:grid; place-items:center;
+    clip-path:polygon(50% 0,95% 25%,95% 75%,50% 100%,5% 75%,5% 25%);
+    background:linear-gradient(160deg,#0e7490,#155e75 45%,#0b3b57);
+    box-shadow:0 0 34px rgba(34,211,238,.35);
+  }
+  .logo::after{
+    content:"AG"; font-weight:800; font-size:25px; letter-spacing:.5px; color:#dffbff;
+    text-shadow:0 0 14px rgba(34,211,238,.9);
+  }
+  .brand h1{font-size:42px; line-height:1; letter-spacing:2.5px; font-weight:800;}
+  .brand h1 span{color:var(--cyan);}
+  .brand .sub{margin-top:8px; font-size:17px; color:var(--muted); letter-spacing:.3px;}
+  .pills{display:flex; gap:10px; align-items:center;}
+  .pill{
+    border:1px solid var(--line); background:rgba(12,28,48,.75); border-radius:999px;
+    padding:9px 16px; font-size:14px; color:#cfe4ff; letter-spacing:.5px; white-space:nowrap;
+  }
+  .pill b{color:var(--cyan); font-weight:700;}
+  .pill.hot{border-color:rgba(74,222,128,.45); color:#c9fbd8; background:rgba(20,83,45,.35);}
+  /* ---------- RIBBON ---------- */
+  .ribbon{
+    position:absolute; left:44px; right:44px; top:132px; height:46px; z-index:5;
+    display:flex; align-items:center; gap:14px;
+    border:1px solid rgba(74,222,128,.28); border-radius:12px;
+    background:linear-gradient(90deg, rgba(20,83,45,.42), rgba(8,47,73,.38));
+    padding:0 18px; font-size:14.5px; color:#c9f7e8; letter-spacing:.2px;
+    box-shadow:0 0 30px rgba(45,212,191,.08) inset;
+  }
+  .ribbon .tag{
+    background:#4ade80; color:#052e16; font-weight:800; font-size:11.5px;
+    padding:4px 9px; border-radius:6px; letter-spacing:1px; white-space:nowrap;
+  }
+  .ribbon .sep{color:rgba(201,247,232,.35);}
+  .ribbon strong{color:#fff;}
+  /* ---------- GRID ---------- */
+  .map{position:absolute; left:0; top:0; width:2200px; height:1640px; z-index:2;}
+  .connectors{position:absolute; inset:0; z-index:1;}
+  .card{
+    position:absolute; border-radius:18px; padding:24px 26px 20px;
+    background:linear-gradient(160deg, rgba(17,36,60,.96), rgba(9,21,38,.94));
+    border:1px solid var(--line);
+    box-shadow:0 18px 46px rgba(0,0,0,.42), 0 0 0 1px rgba(255,255,255,.015) inset;
+    overflow:hidden;
+  }
+  .card::before{
+    content:""; position:absolute; left:0; top:0; bottom:0; width:5px;
+    background:var(--accent); box-shadow:0 0 22px var(--accent);
+  }
+  .card::after{
+    content:""; position:absolute; right:-70px; top:-70px; width:190px; height:190px; border-radius:50%;
+    background:radial-gradient(circle, color-mix(in srgb, var(--accent) 20%, transparent), transparent 70%);
+  }
+  .card h3{
+    display:flex; align-items:center; gap:11px; margin-bottom:13px;
+    font-size:20px; letter-spacing:.7px; text-transform:uppercase; color:#f3faff;
+  }
+  .num{
+    display:inline-grid; place-items:center; width:30px; height:30px; border-radius:9px;
+    background:color-mix(in srgb, var(--accent) 18%, transparent);
+    border:1px solid color-mix(in srgb, var(--accent) 45%, transparent);
+    color:var(--accent); font-size:13px; font-weight:800; flex:0 0 auto;
+  }
+  .card ul{list-style:none; display:flex; flex-direction:column; gap:9px;}
+  .card li{
+    position:relative; padding-left:19px; font-size:16.2px; line-height:1.42; color:#cfe0f2;
+  }
+  .card li::before{
+    content:""; position:absolute; left:2px; top:8px; width:7px; height:7px; border-radius:2px;
+    background:var(--accent); box-shadow:0 0 9px var(--accent);
+  }
+  .card li b{color:#fff; font-weight:700;}
+  .card li .m{color:var(--accent); font-weight:700;}
+  .card .foot{
+    margin-top:12px; padding-top:10px; border-top:1px dashed rgba(148,197,255,.16);
+    font-size:13px; color:var(--dim); line-height:1.35;
+  }
+  .callout{
+    margin-top:11px; padding:8px 11px; border-radius:9px; font-size:12.8px; line-height:1.35;
+    color:#dff6ff; background:color-mix(in srgb, var(--accent) 10%, transparent);
+    border:1px solid color-mix(in srgb, var(--accent) 28%, transparent);
+  }
+  .callout b{color:var(--accent);}
+  .stats{display:grid; grid-template-columns:1fr 1fr; gap:7px; margin-top:11px;}
+  .stat{
+    background:rgba(148,197,255,.055); border:1px solid rgba(148,197,255,.13);
+    border-radius:9px; padding:6px 9px; display:flex; align-items:baseline; gap:7px;
+  }
+  .stat .v{font-size:17px; font-weight:800; color:var(--accent); line-height:1;}
+  .stat .l{font-size:10.5px; color:var(--dim); text-transform:uppercase; letter-spacing:.5px;}
+  .bars{display:flex; flex-direction:column; gap:5px; margin-top:9px;}
+  .bar{display:grid; grid-template-columns:112px 1fr 52px; align-items:center; gap:8px; font-size:12px; color:#c3d8eb;}
+  .bar .track{height:6px; border-radius:999px; background:rgba(148,197,255,.12); overflow:hidden;}
+  .bar .fill{height:100%; border-radius:999px; background:var(--accent); box-shadow:0 0 8px var(--accent);}
+  .bar b{font-size:11.5px; color:#fff; text-align:right; font-weight:700;}
+  /* positions */
+  .c1{left:40px; top:200px; width:690px; height:400px; --accent:var(--red);}
+  .c2{left:755px; top:200px; width:690px; height:400px; --accent:var(--cyan);}
+  .c3{left:1470px; top:200px; width:690px; height:400px; --accent:var(--blue);}
+  .c4{left:40px; top:624px; width:690px; height:430px; --accent:var(--teal);}
+  .c6{left:1470px; top:624px; width:690px; height:430px; --accent:var(--amber);}
+  .c7{left:40px; top:1078px; width:690px; height:390px; --accent:var(--violet);}
+  .c8{left:755px; top:1078px; width:690px; height:390px; --accent:var(--green);}
+  .c9{left:1470px; top:1078px; width:690px; height:390px; --accent:var(--orange);}
+  /* hub */
+  .hub{
+    position:absolute; left:890px; top:649px; width:420px; height:420px; border-radius:50%;
+    display:flex; flex-direction:column; align-items:center; justify-content:center; text-align:center;
+    background:
+      radial-gradient(circle at 50% 38%, rgba(34,211,238,.24), rgba(8,25,44,.96) 62%, rgba(6,17,32,.98) 100%);
+    border:1px solid rgba(34,211,238,.55);
+    box-shadow:0 0 0 12px rgba(34,211,238,.045), 0 0 0 30px rgba(34,211,238,.025),
+               0 0 80px rgba(34,211,238,.28), 0 30px 70px rgba(0,0,0,.55);
+    z-index:4; padding:34px;
+  }
+  .hub::before{
+    content:""; position:absolute; inset:-46px; border-radius:50%;
+    border:1px dashed rgba(34,211,238,.28); animation:none;
+  }
+  .hub .kicker{font-size:12px; letter-spacing:4px; color:var(--cyan); font-weight:700; margin-bottom:10px;}
+  .hub .name{font-size:46px; font-weight:900; letter-spacing:2px; line-height:1.02; text-shadow:0 0 26px rgba(34,211,238,.4);}
+  .hub .cuas{font-size:18px; letter-spacing:6px; color:#9fe9f7; margin-top:8px; font-weight:700;}
+  .hub .desc{font-size:16px; color:#bcd6ea; line-height:1.38; margin-top:14px; max-width:310px;}
+  .hub .chips{display:flex; gap:7px; margin-top:15px; flex-wrap:wrap; justify-content:center;}
+  .hub .chip{
+    font-size:11.5px; padding:4px 9px; border-radius:999px; color:#d9f7ff;
+    background:rgba(34,211,238,.10); border:1px solid rgba(34,211,238,.3);
+  }
+  .hub .note{font-size:11.5px; color:#7fa3bf; margin-top:12px; letter-spacing:.2px;}
+  /* footer */
+  footer{
+    position:absolute; left:44px; right:44px; top:1492px; height:118px; z-index:5;
+    display:flex; align-items:center; justify-content:space-between; gap:30px;
+    border-top:1px solid rgba(148,197,255,.16); padding-top:16px;
+  }
+  footer .left{font-size:14px; color:#8fa8c2; line-height:1.55; max-width:1280px;}
+  footer .left b{color:#d8ecff;}
+  footer .right{text-align:right; font-size:13px; color:#6f89a6; line-height:1.55; white-space:nowrap;}
+  .warn{color:#fbbf24; font-weight:700;}
+</style>
+</head>
+<body>
+<div class="canvas">
+  <div class="grid"></div>
+  <div class="scan"></div>
+
+  <header>
+    <div class="brand">
+      <div class="logo"></div>
+      <div>
+        <h1>AERO<span>GUARD</span> · C-UAS</h1>
+        <div class="sub">Mapa mental del proyecto · Monitoreo aéreo, minería de datos y agentes de IA</div>
+      </div>
+    </div>
+    <div class="pills">
+      <div class="pill">UTS · <b>Bucaramanga</b></div>
+      <div class="pill">Versión <b>1.2.0-rc.2</b></div>
+      <div class="pill">Madurez <b>TRL 4</b></div>
+      <div class="pill hot">23 · NOV · 2026</div>
+    </div>
+  </header>
+
+  <div class="ribbon">
+    <span class="tag">GITHUB · ACTUALIZADO</span>
+    <span>Se integraron <strong>main</strong> (auditoría 18-11) + <strong>feat/juan</strong> (22-11):</span>
+    <span class="sep">◆</span>
+    <span>CRISP-DM de <strong>6 modelos</strong></span>
+    <span class="sep">◆</span>
+    <span>Agente <strong>LangGraph + RAG + Guardrails</strong></span>
+    <span class="sep">◆</span>
+    <span>Despliegue <strong>Oracle 4 GiB</strong></span>
+    <span class="sep">◆</span>
+    <span>Informe Word + <strong>7 capturas Orange</strong></span>
+  </div>
+
+  <div class="map">
+    <svg class="connectors" width="2200" height="1640" viewBox="0 0 2200 1640" fill="none">
+      <defs>
+        <linearGradient id="g1" x1="0" y1="0" x2="1" y2="1">
+          <stop offset="0" stop-color="#22d3ee" stop-opacity=".85"/><stop offset="1" stop-color="#22d3ee" stop-opacity=".08"/>
+        </linearGradient>
+        <filter id="glow"><feGaussianBlur stdDeviation="2.2" result="b"/><feMerge><feMergeNode in="b"/><feMergeNode in="SourceGraphic"/></feMerge></filter>
+      </defs>
+      <g stroke="url(#g1)" stroke-width="2.4" filter="url(#glow)" stroke-linecap="round">
+        <path d="M1100 649 L1100 604"/>
+        <path d="M1100 1069 L1100 1076"/>
+        <path d="M888 859 L736 859"/>
+        <path d="M1312 859 L1464 859"/>
+        <path d="M912 800 C840 760 780 700 736 612"/>
+        <path d="M1288 800 C1360 760 1420 700 1464 612"/>
+        <path d="M912 918 C840 960 780 1020 736 1068"/>
+        <path d="M1815 1054 L1815 1076"/>
+      </g>
+      <g fill="#22d3ee" opacity=".7">
+        <circle cx="1100" cy="606" r="4.5"/><circle cx="1100" cy="1074" r="4.5"/>
+        <circle cx="738" cy="859" r="4.5"/><circle cx="1462" cy="859" r="4.5"/>
+        <circle cx="738" cy="614" r="4.5"/><circle cx="1462" cy="614" r="4.5"/>
+        <circle cx="738" cy="1066" r="4.5"/><circle cx="1815" cy="1074" r="4.5"/>
+      </g>
+    </svg>
+
+    <section class="card c1">
+      <h3><span class="num">01</span> Problema y propuesta</h3>
+      <ul>
+        <li><b>Drones no autorizados</b> sobre aeropuertos, infraestructura crítica, eventos y campus.</li>
+        <li>Fuentes dispersas y alertas manuales: <b>fatiga por falsos positivos</b> y riesgo de omisiones.</li>
+        <li>Consola única, <b>local, en español y auditable</b>, con los datos bajo control del cliente.</li>
+        <li>Integra los sensores que el cliente ya tiene; <b>no vende un ecosistema cerrado</b>.</li>
+        <li>Propósito: ordenar información y <b>decisiones humanas</b>, no sustituir al operador.</li>
+        <li>Contexto Colombia: demanda institucional C-UAS documentada (<b>CODALTEC, 2026</b>).</li>
+      </ul>
+      <div class="callout"><b>Resultado:</b> información ordenada y decisiones humanas trazables.</div>
+      <div class="foot">Límite declarado: no neutraliza, no interfiere, no identifica al piloto.</div>
+    </section>
+
+    <section class="card c2">
+      <h3><span class="num">02</span> Plataforma base</h3>
+      <ul>
+        <li><b>Ingesta de telemetría</b> multisensor (radar, RF, óptico, acústico, térmico) con JWT.</li>
+        <li><b>Detecciones y trayectorias</b> asociadas por <span class="m">object_id</span>.</li>
+        <li><b>Geocercas PostGIS</b> + alertas en tiempo real por WebSocket y sirena crítica.</li>
+        <li><b>Reportes</b> PDF/Excel/CSV con SHA-256 y programación UTC.</li>
+        <li><b>Auditoría encadenada</b> y roles Admin / Operador / Analista.</li>
+        <li>Salud y métricas: <span class="m">/health</span>, <span class="m">/ready</span> y <span class="m">/metrics</span> con token propio.</li>
+      </ul>
+      <div class="callout"><b>Resultado:</b> 11 módulos y 3 roles sobre una sola API.</div>
+      <div class="foot">11 módulos: Dashboard, Detecciones, Trayectorias, Alertas, Zonas, Sensores, Historial, Reportes, Auditoría, Usuarios y Configuración.</div>
+    </section>
+
+    <section class="card c3">
+      <h3><span class="num">03</span> Arquitectura</h3>
+      <ul>
+        <li><b>Frontend:</b> SPA JavaScript nativo, Leaflet y Nginx.</li>
+        <li><b>Backend:</b> FastAPI + SQLAlchemy asíncrono, API REST y WebSocket.</li>
+        <li><b>Datos:</b> PostgreSQL 16 + PostGIS 3.5 con índice espacial GiST.</li>
+        <li><b>Mensajería:</b> RabbitMQ → servicio de IA experimental (cola <span class="m">ai.processing</span>).</li>
+        <li><b>Operación:</b> Docker Compose, Prometheus, Grafana y n8n (SOAR).</li>
+        <li><b>IA experimental:</b> OpenCV/Pillow y YOLO opcional; sin modelo validado en campo.</li>
+      </ul>
+      <div class="callout"><b>Resultado:</b> el mismo stack funciona de local a Oracle Cloud.</div>
+      <div class="foot">Backend y frontend contenerizados; 4 imágenes publicadas en GHCR.</div>
+    </section>
+
+    <section class="card c4">
+      <h3><span class="num">04</span> CRISP-DM · 6 fases</h3>
+      <ul>
+        <li><b>1. Negocio:</b> 5 preguntas tácticas (amenaza, riesgo, geocerca, perfiles, pronóstico).</li>
+        <li><b>2. Datos:</b> 21 variables; 125.000 brutos → <b>108.750 limpios</b>; Lote 2: 120.000 → <b>104.400</b>.</li>
+        <li><b>3. Preparación:</b> 3.750 duplicados, 12.500 outliers y 8.750 nulos tratados.</li>
+        <li><b>4-5. Modelado y evaluación:</b> 6 algoritmos + validación ciega con Lote 2.</li>
+        <li><b>6. Despliegue:</b> API/UI + 4 reglas de conocimiento accionables.</li>
+        <li>Calidad inyectada <b>80/10/10</b> y validación externa con <b>Lote 2 ciego</b>.</li>
+      </ul>
+      <div class="stats">
+        <div class="stat"><span class="v">21</span><span class="l">variables</span></div>
+        <div class="stat"><span class="v">3.750</span><span class="l">duplicados</span></div>
+        <div class="stat"><span class="v">12.500</span><span class="l">outliers</span></div>
+        <div class="stat"><span class="v">8.750</span><span class="l">nulos imputados</span></div>
+      </div>
+      <div class="foot">Zero data leakage: split 80/20 antes de ajustar escaladores, encoders e imputadores.</div>
+    </section>
+
+    <div class="hub">
+      <div class="kicker">NÚCLEO DEL PROYECTO</div>
+      <div class="name">AEROGUARD</div>
+      <div class="cuas">C · U · A · S</div>
+      <div class="desc">Consola táctica + analítica predictiva + agente de IA para decisiones humanas.</div>
+      <div class="chips"><span class="chip">633 archivos</span><span class="chip">60 documentos</span><span class="chip">6 modelos</span></div>
+      <div class="note">Prototipo académico · datos sintéticos · TRL 4</div>
+    </div>
+
+    <section class="card c6">
+      <h3><span class="num">05</span> 6 modelos predictivos</h3>
+      <ul>
+        <li><b>Random Forest:</b> 95,95 % (100 árboles) / <b>95,19 %</b> (12) → <b>producción</b>.</li>
+        <li><b>Árbol de decisión:</b> 94,23 % · <b>Reg. Logística:</b> AUC 0,9689.</li>
+        <li><b>Reg. Lineal:</b> R² 0,9356 sobre <span class="m">risk_score</span> (0–100).</li>
+        <li><b>K-Means k=4:</b> Silhouette 0,2623 → 4 perfiles de vuelo.</li>
+        <li><b>ARIMA(1,1,1):</b> MAPE 6,77 % · pico 151,77 eventos/día a 14 días.</li>
+        <li><b>Reglas:</b> proximidad 87,8 % CRITICAL · aves 100 % LOW · techo 120 m +34,1 pp.</li>
+      </ul>
+      <div class="bars">
+        <div class="bar"><span>Random Forest</span><div class="track"><div class="fill" style="width:95.9%"></div></div><b>95,95 %</b></div>
+        <div class="bar"><span>Árbol decisión</span><div class="track"><div class="fill" style="width:94.2%"></div></div><b>94,23 %</b></div>
+        <div class="bar"><span>Reg. Logística</span><div class="track"><div class="fill" style="width:80.6%"></div></div><b>80,64 %</b></div>
+        <div class="bar"><span>Reg. Lineal R²</span><div class="track"><div class="fill" style="width:93.6%"></div></div><b>0,9356</b></div>
+      </div>
+      <div class="foot">Artefacto JSON de 862,4 KB · inferencia &lt; 2 ms · 100 % de paridad · solo Python + NumPy.</div>
+    </section>
+
+    <section class="card c7">
+      <h3><span class="num">06</span> Agentes de IA</h3>
+      <ul>
+        <li><b>LangGraph:</b> grafo de 8 nodos con estado tipado y aristas auditables.</li>
+        <li><b>LLM:</b> DeepSeek API + <b>fallback determinista</b> offline/CI.</li>
+        <li><b>RAG:</b> Qdrant embebido, embeddings de 512 dimensiones y 4 documentos C-UAS (sin torch).</li>
+        <li><b>5 herramientas</b> verificables + <b>MCP JSON-RPC 2.0</b>.</li>
+        <li><b>Guardrails IN/OUT:</b> anti-prompt-injection, RBAC, anti-cinético y grounding.</li>
+        <li><b>7 propiedades</b> del agente y <b>9 tipos</b> de agentes documentados.</li>
+      </ul>
+      <div class="callout"><b>Resultado:</b> agente acotado por políticas y con revisión humana obligatoria.</div>
+      <div class="foot">LLMOps: sesiones, trazas, tokens, latencias y métricas Prometheus/Grafana.</div>
+    </section>
+
+    <section class="card c8">
+      <h3><span class="num">07</span> Calidad y seguridad</h3>
+      <ul>
+        <li><b>186 pruebas backend</b> + 11 JS + <b>51 casos E2E</b> en escritorio, tablet y móvil.</li>
+        <li>WebSocket: 100 clientes, <b>P95 74,47 ms</b>, 1.000 eventos y 0 pérdidas.</li>
+        <li>Cobertura <b>74,8 %</b> · Bandit <b>0 hallazgos medios/altos</b>.</li>
+        <li>JWT + bcrypt, revocación persistente, rate limit, CSP y secretos fuera de Git.</li>
+        <li>Auditoría 18-11: <b>10 correcciones</b> (sesiones, Nginx, reportes, WebSocket, contraste, CI).</li>
+        <li>Auditoría <b>SHA-256 encadenada</b> y reportes con hash verificable.</li>
+      </ul>
+      <div class="callout"><b>Resultado:</b> 51/51 casos E2E y 0 hallazgos medios/altos.</div>
+      <div class="foot">pip-audit y npm audit sin avisos conocidos; 4 imágenes Docker construidas y probadas.</div>
+    </section>
+
+    <section class="card c9">
+      <h3><span class="num">08</span> Despliegue y madurez</h3>
+      <ul>
+        <li><b>GHCR 1.2.0-rc.2</b> fijada por digest; servidor privado con Docker rootless.</li>
+        <li><b>Oracle Cloud 4 GiB / 2 vCPU:</b> 2.304 MiB base y 2.816 MiB con monitoreo.</li>
+        <li>Compatible <b>ARM64 y x86_64</b>; backend read-only, <span class="m">cap_drop: ALL</span>.</li>
+        <li><b>TRL 4:</b> componentes validados en laboratorio, aún sin sensores reales.</li>
+        <li>Ruta: integrar fuente real → validación ciega → <b>piloto TRL 5-6</b>.</li>
+        <li><b>Cloudflare Quick Tunnel</b> para HTTPS público sin abrir puertos.</li>
+      </ul>
+      <div class="callout"><b>Meta:</b> TRL 6 con piloto supervisado y una fuente de datos real.</div>
+      <div class="foot">Túnel HTTPS opcional con Cloudflare; PostgreSQL, RabbitMQ y Qdrant en red interna.</div>
+    </section>
+  </div>
+
+  <footer>
+    <div class="left">
+      <b>Cómo leer este mapa:</b> el núcleo resume el producto; los 8 nodos cubren problema, plataforma, arquitectura, metodología CRISP-DM, modelos, agentes, calidad y despliegue.
+      <span class="warn">Los datos de minería son sintéticos:</span> las métricas demuestran consistencia metodológica, no desempeño con drones o sensores físicos reales.
+    </div>
+    <div class="right">
+      Fuentes: README · MINERIA_DATOS_CRISP_DM.md · ARQUITECTURA_AGENTES_IA.md<br>
+      auditoría 2026-11-18 · deploy/ORACLE_CLOUD.md · CHANGELOG
+    </div>
+  </footer>
+</div>
+</body>
+</html>
+
+
