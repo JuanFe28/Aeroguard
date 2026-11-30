@@ -4,9 +4,20 @@ import assert from 'node:assert/strict';
 globalThis.window = {
   addEventListener: () => {},
   removeEventListener: () => {},
-  location: { hash: '#/dashboard' },
+  location: { origin: 'http://localhost:8000', hash: '#/dashboard' },
 };
+globalThis.location = globalThis.window.location;
 globalThis.localStorage = { getItem: () => null, setItem: () => {}, removeItem: () => {} };
+
+function makeClassList() {
+  const _set = new Set();
+  return {
+    toggle(cls, on) { if (on) _set.add(cls); else _set.delete(cls); },
+    contains(cls) { return _set.has(cls); },
+    add(cls) { _set.add(cls); },
+    remove(cls) { _set.delete(cls); },
+  };
+}
 
 const elements = new Map();
 function element(id) {
@@ -16,6 +27,8 @@ function element(id) {
       hidden: true,
       textContent: '',
       className: '',
+      style: {},
+      classList: makeClassList(),
       children: [],
       appendChild(child) {
         this.children.push(child);
@@ -30,12 +43,15 @@ function element(id) {
 
 globalThis.document = {
   getElementById: id => element(id),
-  createElement: type => ({ type, textContent: '' }),
+  createElement: type => ({ type, textContent: '', style: {}, classList: makeClassList() }),
   querySelectorAll: () => [],
 };
 
+const { Layout, Toast } = await import('../frontend/src/app.js');
 const { DashboardViewModel } = await import('../frontend/src/viewmodels/dashboard.viewmodel.js');
 const { AgentWorkspaceViewModel } = await import('../frontend/src/viewmodels/agent.viewmodel.js');
+const { AgentView } = await import('../frontend/src/views/agent.view.js');
+const { DashboardView } = await import('../frontend/src/views/dashboard.view.js');
 
 test('renderiza respuesta agéntica LangGraph, citas RAG y herramientas sin HTML arbitrario', () => {
   const vm = new DashboardViewModel();
@@ -292,4 +308,261 @@ test('AgentWorkspaceViewModel renderiza centro agéntico con pruebas de acción,
   assert.match(element('agent-ws-mem-list').children[0].textContent, /<img src=x onerror=alert\(9\)>/);
   assert.equal(element('agent-ws-mcp-list').children.length, 19);
   assert.deepEqual(flewTo, { coords: [7.1241, -73.1848], zoom: 14 });
+});
+
+test('Kill Switch controla visibilidad RBAC, banner de emergencia, topbar pill y error 423 Locked sin XSS', async () => {
+  const savedCreateEl = globalThis.document.createElement;
+  const savedAuthGetUser = localStorage.getItem;
+  const savedToastShow = Toast.show;
+  const toasts = [];
+  Toast.show = (msg, type) => { toasts.push({ msg, type }); };
+  try {
+    // Rol operador (no admin): botón de Kill Switch oculto/deshabilitado
+    localStorage.getItem = (k) => (k === 'ag_user' ? JSON.stringify({ role: 'operator', username: 'op1' }) : null);
+    const vmOp = new AgentWorkspaceViewModel();
+    vmOp.state.killSwitch = { active: true, reason: 'Incidencia <script>alert(7)</script>', updated_by: 'admin' };
+    vmOp.renderHeader();
+    assert.equal(element('btn-agent-ws-killswitch').hidden, true);
+    assert.equal(element('btn-agent-ws-killswitch').disabled, true);
+    assert.equal(element('agent-ws-killswitch-badge').textContent, 'KILL SWITCH ACTIVO');
+    assert.equal(element('agent-ws-killswitch-banner').hidden, false);
+    assert.match(element('agent-ws-killswitch-banner').textContent, /<script>alert\(7\)<\/script>/);
+
+    const dashVmOp = new DashboardViewModel();
+    dashVmOp.state.agentKillSwitch = { active: true, reason: 'Emergencia' };
+    dashVmOp._renderAgentKillSwitch();
+    assert.equal(element('btn-agent-killswitch').hidden, true);
+    assert.equal(element('agent-killswitch-badge').textContent, 'KS ACTIVO');
+
+    // Rol admin: botones habilitados y topbar pill refleja KILL SWITCH ACTIVO
+    localStorage.getItem = (k) => (k === 'ag_user' ? JSON.stringify({ role: 'admin', username: 'admin' }) : null);
+    vmOp.renderHeader();
+    dashVmOp._renderAgentKillSwitch();
+    assert.equal(element('btn-agent-ws-killswitch').hidden, false);
+    assert.equal(element('btn-agent-ws-killswitch').disabled, false);
+    assert.equal(element('btn-agent-killswitch').hidden, false);
+    assert.equal(element('btn-agent-killswitch').disabled, false);
+
+    Layout.updateAgentBadge(2, 'autonomous', true);
+    assert.equal(element('topbar-agent-text').textContent, '🛑 KILL SWITCH ACTIVO');
+    assert.equal(element('topbar-agent-pill').classList.contains('kill-switch-active'), true);
+    Layout.updateAgentBadge(0, 'supervised', false);
+    assert.equal(element('topbar-agent-text').textContent, '🤖 Agente: SUPERVISADO');
+    assert.equal(element('topbar-agent-pill').classList.contains('kill-switch-active'), false);
+
+    // Simular HTTP 423 Locked en confirmAction()
+    const savedFetch = globalThis.fetch;
+    try {
+      globalThis.fetch = async () => ({
+        status: 423,
+        ok: false,
+        json: async () => ({ detail: 'Kill Switch de emergencia activo: aprobación bloqueada.' }),
+      });
+      vmOp.state.killSwitch = { active: false };
+      await vmOp.confirmAction('act-locked-1', true);
+      assert.equal(vmOp.state.killSwitch.active, true);
+      assert.equal(element('agent-ws-killswitch-badge').textContent, 'KILL SWITCH ACTIVO');
+      assert.equal(toasts.some(t => t.type === 'danger' && /Kill Switch/i.test(t.msg)), true);
+    } finally {
+      globalThis.fetch = savedFetch;
+    }
+
+    // Plantillas HTML de las vistas incluyen los nuevos selectores y 19 herramientas
+    const wsTpl = new AgentView()._template();
+    const dashTpl = new DashboardView()._template();
+    assert.match(wsTpl, /id="btn-agent-ws-killswitch"/);
+    assert.match(wsTpl, /id="agent-ws-killswitch-banner"/);
+    assert.match(wsTpl, /id="agent-ws-llmops-kpis"/);
+    assert.match(wsTpl, /id="agent-ws-eval-history"/);
+    assert.match(dashTpl, /19 herramientas/);
+    assert.match(dashTpl, /id="btn-agent-killswitch"/);
+    assert.match(dashTpl, /id="agent-res-feedback"/);
+  } finally {
+    Toast.show = savedToastShow;
+    globalThis.document.createElement = savedCreateEl;
+    localStorage.getItem = savedAuthGetUser;
+  }
+});
+
+test('renderiza spans enriquecidos, botones feedback 👍/👎, loadSession con sender/metadata e historial Eval sin XSS', async () => {
+  const makeRichEl = (type) => ({
+    type,
+    className: '',
+    textContent: '',
+    style: {},
+    classList: makeClassList(),
+    children: [],
+    handlers: {},
+    appendChild(child) { this.children.push(child); },
+    replaceChildren() { this.children = []; },
+    addEventListener(ev, fn) { this.handlers[ev] = fn; },
+    remove() {},
+  });
+  const savedCreateEl = globalThis.document.createElement;
+  const savedFetch = globalThis.fetch;
+  const savedToastShow = Toast.show;
+  const toasts = [];
+  Toast.show = (msg, type) => { toasts.push({ msg, type }); };
+  try {
+    globalThis.document.createElement = makeRichEl;
+    const vm = new AgentWorkspaceViewModel();
+    vm.state.sessions = [
+      { id: 'sess-99', title: 'Sesión <script>alert(5)</script>', message_count: 14 },
+    ];
+    vm.state.llmOps = {
+      prompt_version: 'cuas-agent-v2.0',
+      total_runs: 12,
+      blocked_input_count: 1,
+      blocked_output_count: 0,
+      error_rate_pct: 0.0,
+      total_estimated_cost_usd: 0.0145,
+      feedback_up_count: 4,
+      feedback_down_count: 1,
+      satisfaction_pct: 80.0,
+    };
+    vm.state.evalReport = {
+      prompt_version: 'cuas-agent-v2.0',
+      total: 28,
+      passed: 28,
+      score_pct: 100.0,
+      delta_pct: 4.2,
+      status: 'passed',
+    };
+    vm.state.evalHistory = [
+      {
+        prompt_version: 'cuas-agent-v2.0',
+        total: 28,
+        passed: 28,
+        score_pct: 100.0,
+        delta_pct: 4.2,
+        evaluated_at: '2026-11-29T22:40:00Z',
+      },
+    ];
+
+    // Mock loadSession + submitTraceFeedback
+    let postedFeedback = null;
+    globalThis.fetch = async (url, opts = {}) => {
+      const urlStr = String(url);
+      if (urlStr.includes('/agent/sessions/sess-99')) {
+        return {
+          status: 200,
+          ok: true,
+          json: async () => ({
+            status: 'success',
+            data: {
+              id: 'sess-99',
+              messages: [
+                { sender: 'operator', content: 'Analiza sector norte', created_at: '2026-11-29T22:30:00Z' },
+                {
+                  sender: 'agent',
+                  content: 'Evaluación completada.',
+                  metadata: {
+                    recommended_action: 'VERIFICAR_DETECCION',
+                    priority: 'HIGH',
+                    tools_used: ['list_active_detections', 'inspect_detection_full'],
+                    citations: ['01_protocolos_operativos_cuas.md#1'],
+                    spans: [
+                      {
+                        span: 'tool:inspect_detection_full',
+                        status: 'ok',
+                        duration_ms: 11.4,
+                        detail: 'ok',
+                        input_summary: '{"detection_id":"det-1"} <svg onload=alert(1)>',
+                        output_summary: 'threat=CRITICAL',
+                      },
+                    ],
+                  },
+                  created_at: '2026-11-29T22:30:05Z',
+                },
+              ],
+            },
+          }),
+        };
+      }
+      if (urlStr.includes('/feedback')) {
+        postedFeedback = JSON.parse(opts.body || '{}');
+        return { status: 200, ok: true, json: async () => ({ status: 'success', data: { feedback_vote: postedFeedback.vote } }) };
+      }
+      return { status: 200, ok: true, json: async () => ({ status: 'success', data: vm.state.llmOps }) };
+    };
+
+    await vm.loadSession('sess-99');
+    assert.equal(vm.state.messages.length, 2);
+    assert.equal(vm.state.messages[0].role, 'user');
+    assert.equal(vm.state.messages[1].role, 'agent');
+    assert.deepEqual(vm.state.messages[1].tools_called, ['list_active_detections', 'inspect_detection_full']);
+    assert.equal(vm.state.messages[1].spans.length, 1);
+
+    // Agregar respuesta activa con trace_id para probar visor de spans + 👍/👎
+    vm._pushAgentResponseMessage({
+      trace_id: 'trace-uuid-1234',
+      prompt_version: 'cuas-agent-v2.0',
+      provider: 'deepseek',
+      output: { summary: 'Contención verificada.', recommended_action: 'VERIFICAR_DETECCION', priority: 'HIGH' },
+      tools_called: ['list_active_detections'],
+      telemetry_trace: {
+        total_latency_ms: 35.0,
+        spans: [
+          {
+            span: 'perceive',
+            status: 'ok',
+            duration_ms: 3.2,
+            detail: 'ltm=2',
+            input_summary: 'query=Analiza <img src=x>',
+            output_summary: 'autonomy=supervised',
+          },
+        ],
+      },
+    });
+
+    vm.renderAll();
+
+    // Sesión select muestra message_count = 14
+    assert.equal(element('agent-ws-session-select').children.length, 2);
+    assert.match(element('agent-ws-session-select').children[1].textContent, /\(14\)/);
+
+    // Burbujas contienen visor colapsable <details> de spans con input_summary/output_summary y barra de feedback 👍/👎
+    const lastBubble = element('agent-ws-messages').children[2];
+    const detailsEl = lastBubble.children.find(c => c.type === 'details');
+    assert.ok(detailsEl, 'Debe renderizar <details> con spans en #/agent');
+    const spanTextDump = JSON.stringify(detailsEl);
+    assert.match(spanTextDump, /perceive/);
+    assert.match(spanTextDump, /IN: query=Analiza <img src=x> \| OUT: autonomy=supervised/);
+
+    const fbBar = lastBubble.children.find(c => c.className === 'agent-feedback-bar');
+    assert.ok(fbBar, 'Debe renderizar botones de satisfacción 👍/👎 en #/agent');
+    const upBtn = fbBar.children.find(c => c.textContent.includes('👍'));
+    assert.ok(upBtn);
+    await upBtn.handlers.click();
+    assert.deepEqual(postedFeedback, { vote: 'up' });
+    assert.equal(vm.state.messages[2].feedback_vote, 'up');
+
+    // Pestaña Sistema muestra KPIs y Eval History con delta
+    assert.equal(element('agent-ws-llmops-kpis').children.length, 4);
+    assert.match(element('agent-ws-llmops-kpis').children[0].children[0].textContent, /cuas-agent-v2\.0/);
+    assert.match(element('agent-ws-llmops-kpis').children[1].children[0].textContent, /\$0\.0145/);
+    assert.match(element('agent-ws-eval-box').textContent, /28\/28 = 100%.*Δ \+4\.2%/);
+    assert.equal(element('agent-ws-eval-history').children.length, 1);
+    assert.match(element('agent-ws-eval-history').children[0].textContent, /cuas-agent-v2\.0.*28\/28.*Δ \+4\.2%/);
+
+    // Dashboard también renderiza feedback y delta
+    const dvm = new DashboardViewModel();
+    dvm.state.agentEval = vm.state.evalReport;
+    dvm.state.agentResult = {
+      trace_id: 'trace-dash-1',
+      engine: 'langgraph',
+      provider: 'deepseek',
+      guardrails: { input_passed: true, output_passed: true },
+      output: { summary: 'Ok', recommended_action: 'MONITOREAR', priority: 'NORMAL' },
+      tools_called: ['get_operational_snapshot'],
+      telemetry_trace: { total_latency_ms: 10, estimated_tokens: 50, spans: [] },
+    };
+    dvm._renderAgentMonitor();
+    assert.equal(element('agent-res-feedback').children.length, 3);
+    assert.match(element('agent-eval-summary').textContent, /28\/28 \(100%\).*PASSED.*cuas-agent-v2\.0.*Δ \+4\.2%/);
+  } finally {
+    Toast.show = savedToastShow;
+    globalThis.document.createElement = savedCreateEl;
+    globalThis.fetch = savedFetch;
+  }
 });

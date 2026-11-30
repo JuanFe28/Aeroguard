@@ -15,7 +15,7 @@ import {
   ZoneService,
 } from '../services/api.service.js';
 import { DetectionModel, RestrictedZoneModel, SensorModel } from '../models/models.js';
-import { Layout, Toast } from '../app.js';
+import { Layout, Toast, confirm as confirmDialog } from '../app.js';
 import { escapeHtml } from '../utils/html.js';
 
 export class AgentWorkspaceViewModel {
@@ -25,10 +25,12 @@ export class AgentWorkspaceViewModel {
       sessions: [],
       messages: [],
       autonomyMode: 'supervised',
+      killSwitch: { active: false, reason: null, updated_by: null, updated_at: null },
       llmOps: null,
       actions: [],
       memories: [],
       evalReport: null,
+      evalHistory: [],
       mcpTools: [],
       simulationStatus: null,
       zones: [],
@@ -74,9 +76,11 @@ export class AgentWorkspaceViewModel {
     const tasks = [
       typeof AgentService !== 'undefined' ? AgentService.getLlmOpsSummary?.() : null,
       typeof AgentService !== 'undefined' ? AgentService.getAutonomyMode?.() : null,
+      typeof AgentService !== 'undefined' ? AgentService.getKillSwitch?.() : null,
       typeof AgentService !== 'undefined' ? AgentService.listActions?.('', 30) : null,
       typeof AgentService !== 'undefined' ? AgentService.listMemory?.(30) : null,
       typeof AgentService !== 'undefined' ? AgentService.getLatestEval?.() : null,
+      typeof AgentService !== 'undefined' ? AgentService.getEvalHistory?.(10) : null,
       typeof AgentService !== 'undefined' ? AgentService.listSessions?.(20) : null,
       typeof AgentService !== 'undefined' ? AgentService.mcpListTools?.() : null,
       typeof SimulationService !== 'undefined' ? SimulationService.getStatus?.() : null,
@@ -87,7 +91,7 @@ export class AgentWorkspaceViewModel {
     ];
 
     const [
-      opsRes, autoRes, actRes, memRes, evalRes, sessRes, mcpRes, simRes, zoneRes, senRes, detRes, alRes,
+      opsRes, autoRes, ksRes, actRes, memRes, evalRes, histRes, sessRes, mcpRes, simRes, zoneRes, senRes, detRes, alRes,
     ] = await Promise.allSettled(tasks);
 
     if (opsRes?.status === 'fulfilled' && opsRes.value?.data) {
@@ -95,9 +99,15 @@ export class AgentWorkspaceViewModel {
       if (opsRes.value.data.autonomy_mode) {
         this.state.autonomyMode = opsRes.value.data.autonomy_mode;
       }
+      if (opsRes.value.data.kill_switch) {
+        this.state.killSwitch = opsRes.value.data.kill_switch;
+      }
     }
     if (autoRes?.status === 'fulfilled' && autoRes.value?.data?.mode) {
       this.state.autonomyMode = autoRes.value.data.mode;
+    }
+    if (ksRes?.status === 'fulfilled' && ksRes.value?.data) {
+      this.state.killSwitch = ksRes.value.data;
     }
     if (actRes?.status === 'fulfilled' && Array.isArray(actRes.value?.data)) {
       this.state.actions = actRes.value.data;
@@ -107,6 +117,9 @@ export class AgentWorkspaceViewModel {
     }
     if (evalRes?.status === 'fulfilled' && evalRes.value?.data) {
       this.state.evalReport = evalRes.value.data;
+    }
+    if (histRes?.status === 'fulfilled' && Array.isArray(histRes.value?.data)) {
+      this.state.evalHistory = histRes.value.data;
     }
     if (sessRes?.status === 'fulfilled' && Array.isArray(sessRes.value?.data)) {
       this.state.sessions = sessRes.value.data;
@@ -136,7 +149,7 @@ export class AgentWorkspaceViewModel {
 
     const pendingCnt = this.state.actions.filter(a => a.status === 'pending_approval').length;
     if (typeof Layout !== 'undefined' && Layout?.updateAgentBadge) {
-      Layout.updateAgentBadge(pendingCnt, this.state.autonomyMode);
+      Layout.updateAgentBadge(pendingCnt, this.state.autonomyMode, Boolean(this.state.killSwitch?.active));
     }
   }
 
@@ -296,6 +309,53 @@ export class AgentWorkspaceViewModel {
       });
     }
 
+    const ksBtn = document.getElementById('btn-agent-ws-killswitch');
+    if (ksBtn) {
+      if (!isAdmin) {
+        ksBtn.hidden = true;
+        ksBtn.disabled = true;
+      } else {
+        ksBtn.hidden = false;
+        ksBtn.disabled = false;
+      }
+      ksBtn.addEventListener?.('click', async () => {
+        if (typeof AgentService === 'undefined' || !isAdmin) return;
+        const currentlyActive = Boolean(this.state.killSwitch?.active);
+        const nextActive = !currentlyActive;
+        const ok = typeof confirmDialog === 'function'
+          ? await confirmDialog(
+            nextActive
+              ? '¿Activar el Kill Switch de emergencia? Todas las acciones autónomas, proactivas y mutaciones quedarán congeladas de inmediato.'
+              : '¿Desactivar el Kill Switch y reanudar la operación normal del Agente IA?',
+            nextActive ? 'Activar Kill Switch de Emergencia' : 'Desactivar Kill Switch'
+          )
+          : true;
+        if (!ok) return;
+        ksBtn.disabled = true;
+        try {
+          const reason = nextActive
+            ? 'Parada de emergencia activada desde Centro Agéntico IA.'
+            : 'Operación reanudada desde Centro Agéntico IA.';
+          const res = await AgentService.setKillSwitch(nextActive, reason);
+          this.state.killSwitch = res?.data || { active: nextActive, reason };
+          this.renderHeader();
+          const pendingCnt = this.state.actions.filter(a => a.status === 'pending_approval').length;
+          if (typeof Layout !== 'undefined' && Layout?.updateAgentBadge) {
+            Layout.updateAgentBadge(pendingCnt, this.state.autonomyMode, Boolean(this.state.killSwitch?.active));
+          }
+          Toast?.[nextActive ? 'error' : 'success']?.(
+            nextActive
+              ? '🛑 Kill Switch ACTIVADO: escrituras y autonomía congeladas.'
+              : '🟢 Kill Switch desactivado.'
+          );
+        } catch (err) {
+          Toast?.error?.(err?.message || 'No se pudo actualizar el Kill Switch.');
+        } finally {
+          ksBtn.disabled = !isAdmin;
+        }
+      });
+    }
+
     document.getElementById('btn-agent-ws-new-session')?.addEventListener?.('click', () => {
       this.state.sessionId = null;
       this.state.messages = [];
@@ -395,7 +455,13 @@ export class AgentWorkspaceViewModel {
           Toast?.warn?.('Respuesta proactiva CRITICAL procesada.');
         }
       } catch (err) {
-        Toast?.error?.(err?.message || 'No se pudo disparar la respuesta proactiva.');
+        if (err?.status === 423 || /kill\s*switch/i.test(err?.message || '')) {
+          this.state.killSwitch = { active: true, reason: err.message, updated_by: 'admin' };
+          this.renderHeader();
+          Toast?.error?.(`🛑 ${err.message || 'Kill Switch activo (HTTP 423): simulación proactiva congelada.'}`);
+        } else {
+          Toast?.error?.(err?.message || 'No se pudo disparar la respuesta proactiva.');
+        }
       } finally {
         if (btn) btn.disabled = false;
       }
@@ -485,13 +551,15 @@ export class AgentWorkspaceViewModel {
         const res = await AgentService.runEval();
         if (res?.data) {
           this.state.evalReport = res.data;
+          const histRes = await AgentService.getEvalHistory?.(10).catch(() => null);
+          if (Array.isArray(histRes?.data)) this.state.evalHistory = histRes.data;
           this.renderLlmOpsTab();
           Toast?.success?.(`Eval Suite: ${res.data.passed}/${res.data.total} (${res.data.score_pct}%)`);
         }
       } catch (err) {
         Toast?.error?.(err?.message || 'Error ejecutando Eval Suite.');
       } finally {
-        if (btn) { btn.disabled = false; btn.textContent = 'Ejecutar Eval 24 casos'; }
+        if (btn) { btn.disabled = false; btn.textContent = 'Ejecutar Eval 28 casos'; }
       }
     });
   }
@@ -522,18 +590,29 @@ export class AgentWorkspaceViewModel {
       const data = res?.data;
       if (!data) return;
       this.state.sessionId = data.id;
-      this.state.messages = (data.messages || []).map(m => ({
-        role: m.role === 'user' ? 'user' : 'agent',
-        text: m.content || '',
-        tools_called: Array.isArray(m.tools_used) ? m.tools_used : [],
-        spans: [],
-        proposed_actions: [],
-        executed_actions: [],
-        artifacts: [],
-        rag_citations: [],
-        action_proofs: [],
-        timestamp: m.created_at ? new Date(m.created_at).toLocaleTimeString('es-CO') : '',
-      }));
+      this.state.messages = (data.messages || []).map((m) => {
+        const rawSender = String(m.sender || m.role || '').toLowerCase();
+        const isUser = rawSender === 'operator' || rawSender === 'user';
+        const meta = (m.metadata && typeof m.metadata === 'object') ? m.metadata : {};
+        const rawCites = Array.isArray(meta.citations) ? meta.citations : [];
+        return {
+          role: isUser ? 'user' : 'agent',
+          text: m.content || '',
+          recommended_action: meta.recommended_action || (rawSender === 'guardrail' ? 'BLOQUEADO_POR_GUARDRAIL' : 'MONITOREAR'),
+          priority: meta.priority || (rawSender === 'guardrail' ? 'BLOCKED' : 'NORMAL'),
+          provider: meta.provider || 'session_history',
+          tools_called: Array.isArray(meta.tools_used)
+            ? meta.tools_used
+            : (Array.isArray(m.tools_used) ? m.tools_used : []),
+          spans: Array.isArray(meta.spans) ? meta.spans : [],
+          proposed_actions: Array.isArray(meta.proposed_actions) ? meta.proposed_actions : [],
+          executed_actions: Array.isArray(meta.executed_actions) ? meta.executed_actions : [],
+          artifacts: Array.isArray(meta.artifacts) ? meta.artifacts : [],
+          rag_citations: rawCites.map(c => (typeof c === 'string' ? { source: c, doc_id: c } : c)),
+          action_proofs: [],
+          timestamp: m.created_at ? new Date(m.created_at).toLocaleTimeString('es-CO') : '',
+        };
+      });
       this.renderMessages();
       this.renderHeader();
     } catch (err) {
@@ -546,14 +625,20 @@ export class AgentWorkspaceViewModel {
     const uiFx = resData?.ui_effects || {};
     this.state.messages.push({
       role: 'agent',
+      trace_id: resData.trace_id || null,
       text: String(out.summary || 'Consulta completada.'),
       recommended_action: out.recommended_action || 'MONITOREAR',
       priority: out.priority || 'NORMAL',
+      prompt_version: resData.prompt_version || null,
       provider: resData.provider || 'deterministic',
+      model_name: resData.model_name || resData.provider || 'deterministic',
       engine: resData.engine || 'langgraph',
       autonomy_mode: resData.autonomy_mode || this.state.autonomyMode,
+      kill_switch_active: Boolean(resData.kill_switch_active),
       iterations: resData.iterations ?? 0,
       latency_ms: resData.telemetry_trace?.total_latency_ms ?? 0,
+      estimated_cost_usd: resData.estimated_cost_usd ?? resData.telemetry_trace?.estimated_cost_usd ?? 0,
+      feedback_vote: resData.feedback_vote || null,
       guardrails: resData.guardrails || { input_passed: true, output_passed: true },
       tools_called: Array.isArray(resData.tools_called) ? resData.tools_called : [],
       spans: Array.isArray(resData.telemetry_trace?.spans) ? resData.telemetry_trace.spans : [],
@@ -667,7 +752,34 @@ export class AgentWorkspaceViewModel {
       }
       Toast?.success?.(approve ? 'Acción HITL aprobada y reflejada en toda la interfaz.' : 'Propuesta HITL rechazada.');
     } catch (err) {
-      Toast?.error?.(err?.message || 'No se pudo confirmar la acción HITL.');
+      if (err?.status === 423 || /kill\s*switch/i.test(err?.message || '')) {
+        this.state.killSwitch = { active: true, reason: err.message, updated_by: 'admin' };
+        this.renderHeader();
+        Toast?.error?.(`🛑 ${err.message || 'Kill Switch activo (HTTP 423): aprobación congelada.'}`);
+      } else {
+        Toast?.error?.(err?.message || 'No se pudo confirmar la acción HITL.');
+      }
+    } finally {
+      if (btnEl) btnEl.disabled = false;
+    }
+  }
+
+  async submitFeedback(msg, vote, btnEl = null) {
+    if (typeof AgentService === 'undefined' || !msg?.trace_id) return;
+    if (btnEl) btnEl.disabled = true;
+    try {
+      await AgentService.submitTraceFeedback(msg.trace_id, vote);
+      msg.feedback_vote = vote;
+      this.renderMessages();
+      const opsRes = await AgentService.getLlmOpsSummary?.().catch(() => null);
+      if (opsRes?.data) {
+        this.state.llmOps = opsRes.data;
+        this.renderHeader();
+        this.renderLlmOpsTab();
+      }
+      Toast?.success?.(vote === 'up' ? '👍 Voto positivo registrado en LLMOps.' : '👎 Reporte negativo registrado para mejora.');
+    } catch (err) {
+      Toast?.error?.(err?.message || 'No se pudo registrar el voto.');
     } finally {
       if (btnEl) btnEl.disabled = false;
     }
@@ -700,7 +812,16 @@ export class AgentWorkspaceViewModel {
       }
       await syncLive();
     });
-    this._wsHandlers = [u1, u2, u3, u4, u5, u6, u7];
+    const u8 = WebSocketService.on('agent_kill_switch_update', (data) => {
+      this.state.killSwitch = {
+        active: Boolean(data?.active),
+        reason: data?.reason || null,
+        updated_by: data?.updated_by || null,
+        updated_at: data?.updated_at || null,
+      };
+      this.renderHeader();
+    });
+    this._wsHandlers = [u1, u2, u3, u4, u5, u6, u7, u8];
   }
 
   renderAll() {
@@ -720,7 +841,33 @@ export class AgentWorkspaceViewModel {
       const runs = ops?.total_runs ?? 0;
       const blk = (ops?.blocked_input_count ?? 0) + (ops?.blocked_output_count ?? 0);
       const toolCount = this.state.mcpTools.length || 19;
-      llmEl.textContent = `${toolCount} herramientas reales · ${runs} corridas · ${blk} bloqueos`;
+      const ver = ops?.prompt_version ? ` · ${ops.prompt_version}` : '';
+      llmEl.textContent = `${toolCount} herramientas reales · ${runs} corridas · ${blk} bloqueos${ver}`;
+    }
+
+    const ksActive = Boolean(this.state.killSwitch?.active);
+    const isAdmin = typeof AuthService === 'undefined' ? false : Boolean(AuthService.hasRole?.('admin'));
+    const ksBadge = document.getElementById('agent-ws-killswitch-badge');
+    if (ksBadge) {
+      ksBadge.textContent = ksActive ? 'KILL SWITCH ACTIVO' : 'KILL SWITCH OFF';
+      ksBadge.className = ksActive ? 'badge badge-danger' : 'badge badge-success';
+    }
+    const ksBtn = document.getElementById('btn-agent-ws-killswitch');
+    if (ksBtn) {
+      ksBtn.hidden = !isAdmin;
+      ksBtn.disabled = !isAdmin;
+      ksBtn.textContent = ksActive ? '🟢 Reanudar Agente' : '🛑 Kill Switch';
+    }
+    const ksBanner = document.getElementById('agent-ws-killswitch-banner');
+    if (ksBanner) {
+      ksBanner.hidden = !ksActive;
+      if (ksActive) {
+        const who = this.state.killSwitch?.updated_by ? ` (${this.state.killSwitch.updated_by})` : '';
+        const why = this.state.killSwitch?.reason ? `: ${this.state.killSwitch.reason}` : '';
+        ksBanner.textContent = `🛑 KILL SWITCH DE EMERGENCIA ACTIVO${who}${why} — Acciones autónomas, proactivas y escrituras congeladas (HTTP 423).`;
+      } else {
+        ksBanner.textContent = '';
+      }
     }
 
     const actionsTabBtn = document.getElementById('agent-ws-tab-btn-actions');
@@ -943,6 +1090,108 @@ export class AgentWorkspaceViewModel {
           }
           this._append(bubble, hitl);
         });
+
+        const spans = Array.isArray(msg.spans) ? msg.spans : [];
+        if (spans.length > 0 && typeof document.createElement === 'function') {
+          const maxMs = Math.max(1, ...spans.map(s => Number(s?.duration_ms || 0)));
+          const details = document.createElement('details');
+          details.className = 'agent-spans-details';
+          const summaryEl = document.createElement('summary');
+          summaryEl.className = 'agent-spans-summary';
+          summaryEl.textContent = `⏱️ Traza de ejecución (${spans.length} spans · ${msg.latency_ms ?? 0} ms)`;
+          const spanList = document.createElement('div');
+          spanList.className = 'agent-spans-list';
+
+          const spanTextLines = [summaryEl.textContent];
+          spans.slice(0, 16).forEach((sp) => {
+            const name = String(sp?.span || 'step');
+            const dur = Number(sp?.duration_ms || 0);
+            const st = String(sp?.status || 'ok');
+            const detail = String(sp?.detail || '').trim();
+            const inSum = String(sp?.input_summary || '').trim();
+            const outSum = String(sp?.output_summary || '').trim();
+            const pct = Math.max(6, Math.min(100, Math.round((dur / maxMs) * 100)));
+
+            const lineSummary = `${name} (${dur.toFixed(1)} ms · ${st})${detail ? ` · ${detail}` : ''}`;
+            const ioLine = (inSum || outSum)
+              ? `IN: ${inSum || '—'} | OUT: ${outSum || '—'}`
+              : '';
+            spanTextLines.push(ioLine ? `${lineSummary} [${ioLine}]` : lineSummary);
+            fallbackLines.push(`SPAN: ${ioLine ? `${lineSummary} · ${ioLine}` : lineSummary}`);
+
+            const item = document.createElement('div');
+            item.className = 'agent-span-item';
+            item.textContent = ioLine ? `${lineSummary} · ${ioLine}` : lineSummary;
+            if (typeof item.appendChild === 'function') {
+              item.textContent = '';
+              const meta = document.createElement('div');
+              meta.textContent = lineSummary;
+              if (meta.style) {
+                meta.style.fontSize = '10px';
+                meta.style.fontFamily = 'var(--font-mono)';
+                meta.style.color = st === 'blocked' ? 'var(--danger)' : 'var(--text-secondary)';
+              }
+              const track = document.createElement('div');
+              track.className = 'agent-span-bar-track';
+              const fill = document.createElement('div');
+              fill.className = 'agent-span-bar-fill';
+              if (fill.style) {
+                fill.style.width = `${pct}%`;
+                fill.style.background = name.startsWith('tool:')
+                  ? '#00e676'
+                  : (st === 'blocked' ? '#ff1744' : '#00d4ff');
+              }
+              this._append(track, fill);
+              this._append(item, meta);
+              this._append(item, track);
+              if (ioLine) {
+                const ioEl = document.createElement('div');
+                ioEl.className = 'agent-span-io';
+                ioEl.textContent = ioLine;
+                this._append(item, ioEl);
+              }
+            }
+            this._append(spanList, item);
+          });
+
+          if (typeof details.appendChild === 'function') {
+            this._append(details, summaryEl);
+            this._append(details, spanList);
+          } else {
+            details.textContent = spanTextLines.join('\n');
+          }
+          this._append(bubble, details);
+        }
+
+        if (msg.trace_id && typeof document.createElement === 'function') {
+          const fbBar = document.createElement('div');
+          fbBar.className = 'agent-feedback-bar';
+          const currentVote = msg.feedback_vote || '';
+          fallbackLines.push(`Feedback: ${currentVote || 'sin voto'}`);
+          fbBar.textContent = `Evaluar respuesta: ${currentVote || 'pendiente'}`;
+          if (typeof fbBar.appendChild === 'function') {
+            fbBar.textContent = '';
+            const lbl = document.createElement('span');
+            lbl.textContent = '¿Útil?';
+            if (lbl.style) { lbl.style.fontSize = '10px'; lbl.style.color = 'var(--text-muted)'; }
+            const upBtn = document.createElement('button');
+            upBtn.type = 'button';
+            upBtn.className = `agent-feedback-btn${currentVote === 'up' ? ' voted' : ''}`;
+            upBtn.textContent = '👍 Útil';
+            upBtn.addEventListener?.('click', () => this.submitFeedback(msg, 'up', upBtn));
+
+            const downBtn = document.createElement('button');
+            downBtn.type = 'button';
+            downBtn.className = `agent-feedback-btn${currentVote === 'down' ? ' voted' : ''}`;
+            downBtn.textContent = '👎 Mejorar';
+            downBtn.addEventListener?.('click', () => this.submitFeedback(msg, 'down', downBtn));
+
+            this._append(fbBar, lbl);
+            this._append(fbBar, upBtn);
+            this._append(fbBar, downBtn);
+          }
+          this._append(bubble, fbBar);
+        }
       }
 
       if (typeof bubble.appendChild !== 'function') {
@@ -1129,12 +1378,73 @@ export class AgentWorkspaceViewModel {
   }
 
   renderLlmOpsTab() {
+    const kpiBox = document.getElementById('agent-ws-llmops-kpis');
+    if (kpiBox) {
+      this._clearEl(kpiBox);
+      const ops = this.state.llmOps || {};
+      const sat = ops.satisfaction_pct != null ? `${ops.satisfaction_pct}%` : 'N/D';
+      const votesTxt = `👍${ops.feedback_up_count ?? 0}/👎${ops.feedback_down_count ?? 0}`;
+      const kpis = [
+        { lbl: 'Versión Prompt', val: String(ops.prompt_version || 'cuas-agent-v2.0'), color: 'var(--text-accent)' },
+        { lbl: 'Costo Est. USD', val: `$${Number(ops.total_estimated_cost_usd || 0).toFixed(4)}`, color: 'var(--success)' },
+        { lbl: 'Tasa Error', val: `${Number(ops.error_rate_pct || 0).toFixed(1)}%`, color: Number(ops.error_rate_pct || 0) > 10 ? 'var(--danger)' : 'var(--text-primary)' },
+        { lbl: `Satisfacción ${votesTxt}`, val: sat, color: 'var(--warning)' },
+      ];
+      kpis.forEach((k) => {
+        const tile = document.createElement('div');
+        tile.className = 'agent-kpi-tile';
+        tile.textContent = `${k.lbl}: ${k.val}`;
+        if (typeof tile.appendChild === 'function') {
+          tile.textContent = '';
+          const vEl = document.createElement('div');
+          vEl.className = 'agent-kpi-val';
+          if (vEl.style) { vEl.style.fontSize = '13px'; vEl.style.color = k.color; }
+          vEl.textContent = k.val;
+          const lEl = document.createElement('div');
+          lEl.className = 'agent-kpi-lbl';
+          lEl.textContent = k.lbl;
+          this._append(tile, vEl);
+          this._append(tile, lEl);
+        }
+        this._append(kpiBox, tile);
+      });
+    }
+
     const evalBox = document.getElementById('agent-ws-eval-box');
     if (evalBox) {
       const ev = this.state.evalReport;
-      evalBox.textContent = ev
-        ? `Eval Suite: ${ev.passed}/${ev.total} (${ev.score_pct}%) · ${String(ev.status || '').toUpperCase()}`
-        : 'Eval Suite (24 casos): lista para ejecutarse bajo demanda.';
+      if (ev) {
+        const verPart = ev.prompt_version ? `${ev.prompt_version} · ` : '';
+        const deltaPart = ev.delta_pct != null
+          ? ` · Δ ${Number(ev.delta_pct) >= 0 ? '+' : ''}${Number(ev.delta_pct).toFixed(1)}%`
+          : '';
+        evalBox.textContent = `Eval Suite (${verPart}${ev.passed}/${ev.total} = ${ev.score_pct}%${deltaPart}) · ${String(ev.status || '').toUpperCase()}`;
+      } else {
+        evalBox.textContent = 'Eval Suite (28 casos): lista para ejecutarse bajo demanda.';
+      }
+    }
+
+    const histList = document.getElementById('agent-ws-eval-history');
+    if (histList) {
+      this._clearEl(histList);
+      const runs = Array.isArray(this.state.evalHistory) ? this.state.evalHistory : [];
+      if (runs.length === 0) {
+        const empty = document.createElement('div');
+        empty.className = 'agent-live-card';
+        empty.textContent = 'Sin histórico de corridas Eval guardado aún.';
+        this._append(histList, empty);
+      } else {
+        runs.slice(0, 6).forEach((run) => {
+          const card = document.createElement('div');
+          card.className = 'agent-live-card';
+          const deltaTxt = run.delta_pct != null
+            ? ` | Δ ${Number(run.delta_pct) >= 0 ? '+' : ''}${Number(run.delta_pct).toFixed(1)}%`
+            : ' | base';
+          const when = run.evaluated_at ? String(run.evaluated_at).slice(0, 16).replace('T', ' ') : 'ahora';
+          card.textContent = `📈 [${run.prompt_version || 'v2'}] ${run.passed}/${run.total} (${run.score_pct}%)${deltaTxt} · ${when}`;
+          this._append(histList, card);
+        });
+      }
     }
 
     const mcpList = document.getElementById('agent-ws-mcp-list');

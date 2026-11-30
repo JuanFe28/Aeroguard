@@ -41,9 +41,20 @@ class HttpClient {
       const data = await response.json().catch(() => ({}));
       throw new Error(data.detail?.[0]?.msg || 'Datos inválidos.');
     }
+    if (response.status === 423) {
+      const data = await response.json().catch(() => ({}));
+      const lockedErr = new Error(
+        data.detail || 'Kill Switch de emergencia activo: acciones autónomas y escrituras congeladas.'
+      );
+      lockedErr.status = 423;
+      lockedErr.code = 'KILL_SWITCH_LOCKED';
+      throw lockedErr;
+    }
     if (!response.ok) {
       const data = await response.json().catch(() => ({}));
-      throw new Error(data.detail || data.message || `Error ${response.status}`);
+      const httpErr = new Error(data.detail || data.message || `Error ${response.status}`);
+      httpErr.status = response.status;
+      throw httpErr;
     }
     if (response.status === 204) return null;
     return response.json();
@@ -505,10 +516,56 @@ export const AgentService = {
     if (MockService.enabled) {
       return {
         status: 'success',
-        data: { total: 24, passed: 24, failed: 0, score_pct: 100.0, status: 'passed', categories: {}, cases: [] },
+        data: {
+          prompt_version: 'cuas-agent-v2.0',
+          total: 28,
+          passed: 28,
+          failed: 0,
+          score_pct: 100.0,
+          delta_pct: 0.0,
+          status: 'passed',
+          categories: {},
+          cases: [],
+        },
       };
     }
     return http.post('/agent/eval/run', {});
+  },
+  async getEvalHistory(limit = 20) {
+    if (MockService.enabled) {
+      return { status: 'success', data: [] };
+    }
+    return http.get('/agent/eval/history', { limit });
+  },
+  async getKillSwitch() {
+    if (MockService.enabled) {
+      return { status: 'success', data: { active: false, reason: null, updated_by: null, updated_at: null } };
+    }
+    return http.get('/agent/kill-switch');
+  },
+  async setKillSwitch(active, reason = '') {
+    if (MockService.enabled) {
+      return {
+        status: 'success',
+        data: {
+          active: Boolean(active),
+          reason: reason || null,
+          updated_by: 'admin',
+          updated_at: new Date().toISOString(),
+        },
+      };
+    }
+    const payload = { active: Boolean(active) };
+    if (reason) payload.reason = reason;
+    return http.put('/agent/kill-switch', payload);
+  },
+  async submitTraceFeedback(traceId, vote, note = '') {
+    if (MockService.enabled) {
+      return { status: 'success', data: { trace_id: traceId, feedback_vote: vote, feedback_note: note || null } };
+    }
+    const payload = { vote };
+    if (note) payload.note = note;
+    return http.post(`/agent/traces/${encodeURIComponent(traceId)}/feedback`, payload);
   },
   async getAutonomyMode() {
     if (MockService.enabled) {

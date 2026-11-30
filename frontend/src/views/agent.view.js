@@ -36,6 +36,8 @@ export class AgentView {
     <div style="display:flex;align-items:center;gap:10px;flex-wrap:wrap">
       <span class="badge badge-info" id="agent-ws-autonomy-badge" style="font-size:11px">SUPERVISADO (HITL)</span>
       <button type="button" class="btn btn-secondary btn-sm" id="btn-agent-ws-autonomy-toggle">Activar Autónomo Total</button>
+      <span class="badge badge-success" id="agent-ws-killswitch-badge" style="font-size:11px">KILL SWITCH OFF</span>
+      <button type="button" class="btn btn-danger btn-sm" id="btn-agent-ws-killswitch" title="Parada de emergencia para congelar acciones autónomas y escrituras (solo Administrador)">🛑 Kill Switch</button>
       <span id="agent-ws-llmops" style="font-size:11px;color:var(--text-muted);font-family:var(--font-mono)">
         19 herramientas · cargando...
       </span>
@@ -46,6 +48,8 @@ export class AgentView {
       <button type="button" class="btn btn-primary btn-sm" id="btn-agent-ws-new-session">+ Nueva</button>
     </div>
   </div>
+
+  <div id="agent-ws-killswitch-banner" class="agent-killswitch-banner" role="alert" hidden></div>
 
   <!-- Split Workspace: Chat vs Mapa/Estado Vivo -->
   <div class="agent-ws-grid">
@@ -134,13 +138,15 @@ export class AgentView {
         </div>
 
         <div id="agent-ws-tab-llmops" class="agent-tab-pane" hidden>
+          <div id="agent-ws-llmops-kpis" class="agent-llmops-kpis"></div>
           <div class="agent-live-card" style="gap:6px">
             <div style="display:flex;justify-content:space-between;align-items:center;gap:6px;flex-wrap:wrap">
-              <div id="agent-ws-eval-box" style="font-family:var(--font-mono);font-size:11px">Eval Suite (24 casos)</div>
-              <button type="button" class="btn btn-primary btn-sm" id="btn-agent-ws-eval-run">Ejecutar Eval 24 casos</button>
+              <div id="agent-ws-eval-box" style="font-family:var(--font-mono);font-size:11px">Eval Suite (28 casos)</div>
+              <button type="button" class="btn btn-primary btn-sm" id="btn-agent-ws-eval-run">Ejecutar Eval 28 casos</button>
             </div>
             <button type="button" class="btn btn-secondary btn-sm" id="btn-agent-ws-proactive">⚡ Disparar Respuesta Proactiva CRITICAL</button>
           </div>
+          <div id="agent-ws-eval-history" class="agent-live-list"></div>
           <div id="agent-ws-mcp-list" class="agent-live-list"></div>
         </div>
       </div>

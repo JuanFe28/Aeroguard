@@ -6,7 +6,7 @@ import { escapeHtml } from '../utils/html.js';
 
 import { DetectionService, AlertService, SensorService, ZoneService, WebSocketService, MockService, PredictionService, AgentService, SimulationService, AuthService } from '../services/api.service.js';
 import { DetectionModel, AlertModel, SensorModel, RestrictedZoneModel } from '../models/models.js';
-import { Toast } from '../app.js';
+import { Toast, confirm as confirmDialog } from '../app.js';
 import { tacticalAudio } from '../services/audio.service.js';
 
 export class DashboardViewModel {
@@ -28,6 +28,7 @@ export class DashboardViewModel {
       predictiveResult: null,
       agentSessionId: null,
       agentAutonomyMode: 'supervised',
+      agentKillSwitch: { active: false, reason: null, updated_by: null },
       agentChatHistory: [],
       agentResult: null,
       agentLlmOps: null,
@@ -135,9 +136,10 @@ export class DashboardViewModel {
         AgentService.listMemory?.(10),
         AgentService.getLatestEval?.(),
         AgentService.getAutonomyMode?.(),
+        AgentService.getKillSwitch?.(),
       );
     } else {
-      tasks.push(null, null, null, null, null);
+      tasks.push(null, null, null, null, null, null);
     }
     if (typeof SimulationService !== 'undefined') {
       tasks.push(SimulationService.getStatus?.());
@@ -146,15 +148,21 @@ export class DashboardViewModel {
     }
 
     try {
-      const [opsRes, actRes, memRes, evalRes, autoRes, simRes] = await Promise.allSettled(tasks);
+      const [opsRes, actRes, memRes, evalRes, autoRes, ksRes, simRes] = await Promise.allSettled(tasks);
       if (opsRes?.status === 'fulfilled' && opsRes.value?.data) {
         this.state.agentLlmOps = opsRes.value.data;
         if (opsRes.value.data.autonomy_mode) {
           this.state.agentAutonomyMode = opsRes.value.data.autonomy_mode;
         }
+        if (opsRes.value.data.kill_switch) {
+          this.state.agentKillSwitch = opsRes.value.data.kill_switch;
+        }
       }
       if (autoRes?.status === 'fulfilled' && autoRes.value?.data?.mode) {
         this.state.agentAutonomyMode = autoRes.value.data.mode;
+      }
+      if (ksRes?.status === 'fulfilled' && ksRes.value?.data) {
+        this.state.agentKillSwitch = ksRes.value.data;
       }
       if (actRes?.status === 'fulfilled' && Array.isArray(actRes.value?.data)) {
         this.state.agentActions = actRes.value.data;
@@ -589,7 +597,15 @@ export class DashboardViewModel {
         this._renderAgentMonitor();
       }
     });
-    this._wsHandlers = [h1, h2, h3, h4, h5, h6, h7, h8, h9];
+    const h10 = WebSocketService.on('agent_kill_switch_update', (data) => {
+      this.state.agentKillSwitch = {
+        active: Boolean(data?.active),
+        reason: data?.reason || null,
+        updated_by: data?.updated_by || null,
+      };
+      this._renderAgentMonitor();
+    });
+    this._wsHandlers = [h1, h2, h3, h4, h5, h6, h7, h8, h9, h10];
     this.state.wsConnected = true;
     if (typeof window !== 'undefined' && window.Layout?.updateWsStatus) {
       window.Layout.updateWsStatus(true);
@@ -1100,6 +1116,50 @@ export class DashboardViewModel {
       });
     }
 
+    const ksBtn = document.getElementById('btn-agent-killswitch');
+    if (ksBtn) {
+      const isAdmin = typeof AuthService === 'undefined' ? false : Boolean(AuthService.hasRole?.('admin'));
+      ksBtn.hidden = !isAdmin;
+      ksBtn.disabled = !isAdmin;
+      ksBtn.addEventListener?.('click', async () => {
+        if (typeof AgentService === 'undefined' || !isAdmin) return;
+        const currentlyActive = Boolean(this.state.agentKillSwitch?.active);
+        const nextActive = !currentlyActive;
+        const ok = typeof confirmDialog === 'function'
+          ? await confirmDialog(
+            nextActive
+              ? '¿Activar Kill Switch de emergencia? Congelará mutaciones y acciones autónomas.'
+              : '¿Desactivar Kill Switch y reanudar operación normal?',
+            nextActive ? 'Activar Kill Switch' : 'Reanudar Agente IA'
+          )
+          : true;
+        if (!ok) return;
+        ksBtn.disabled = true;
+        try {
+          const reason = nextActive
+            ? 'Parada de emergencia activada desde Dashboard SOC.'
+            : 'Operación reanudada desde Dashboard SOC.';
+          const res = await AgentService.setKillSwitch(nextActive, reason);
+          this.state.agentKillSwitch = res?.data || { active: nextActive, reason };
+          this._renderAgentMonitor();
+          if (typeof window !== 'undefined' && window.Layout?.updateAgentBadge) {
+            window.Layout.updateAgentBadge(
+              (this.state.agentActions || []).length,
+              this.state.agentAutonomyMode,
+              Boolean(this.state.agentKillSwitch?.active)
+            );
+          }
+          Toast[nextActive ? 'error' : 'success'](
+            nextActive ? '🛑 Kill Switch ACTIVO (acciones congeladas).' : '🟢 Kill Switch desactivado.'
+          );
+        } catch (err) {
+          Toast.error(err?.message || 'Error actualizando Kill Switch.');
+        } finally {
+          ksBtn.disabled = !isAdmin;
+        }
+      });
+    }
+
     const newSessionBtn = document.getElementById('btn-agent-new-session');
     newSessionBtn?.addEventListener?.('click', () => {
       this.state.agentSessionId = null;
@@ -1196,7 +1256,13 @@ export class DashboardViewModel {
         }
       } catch (err) {
         console.error('Error ejecutando respuesta proactiva:', err);
-        Toast.error(err?.message || 'No se pudo ejecutar la respuesta proactiva.');
+        if (err?.status === 423 || /kill\s*switch/i.test(err?.message || '')) {
+          this.state.agentKillSwitch = { active: true, reason: err.message, updated_by: 'admin' };
+          this._renderAgentMonitor();
+          Toast.error(`🛑 ${err.message || 'Kill Switch activo (HTTP 423).'}`);
+        } else {
+          Toast.error(err?.message || 'No se pudo ejecutar la respuesta proactiva.');
+        }
       } finally {
         proactiveBtn.disabled = false;
         proactiveBtn.textContent = 'Respuesta Proactiva';
@@ -1220,7 +1286,7 @@ export class DashboardViewModel {
         Toast.error(err?.message || 'No se pudo ejecutar la Eval Suite.');
       } finally {
         evalBtn.disabled = false;
-        evalBtn.textContent = 'Eval 24 casos';
+        evalBtn.textContent = 'Eval 28 casos';
       }
     });
   }
@@ -1634,9 +1700,26 @@ export class DashboardViewModel {
     });
   }
 
+  _renderAgentKillSwitch() {
+    const ksActive = Boolean(this.state.agentKillSwitch?.active);
+    const isAdmin = typeof AuthService === 'undefined' ? false : Boolean(AuthService.hasRole?.('admin'));
+    const badge = document.getElementById('agent-killswitch-badge');
+    if (badge) {
+      badge.textContent = ksActive ? 'KS ACTIVO' : 'KS OFF';
+      badge.className = ksActive ? 'badge badge-danger' : 'badge badge-success';
+    }
+    const btn = document.getElementById('btn-agent-killswitch');
+    if (btn) {
+      btn.hidden = !isAdmin;
+      btn.disabled = !isAdmin;
+      btn.textContent = ksActive ? '🟢 Reanudar' : '🛑 Kill Switch';
+    }
+  }
+
   _renderAgentMonitor() {
     this._renderSimulationStatus();
     this._renderAgentAutonomy();
+    this._renderAgentKillSwitch();
     this._renderAgentChatThread();
 
     const summaryEl = document.getElementById('agent-llmops-summary');
@@ -1644,7 +1727,8 @@ export class DashboardViewModel {
     if (summaryEl && ops) {
       const blocked = (ops.blocked_input_count || 0) + (ops.blocked_output_count || 0);
       const backend = ops.rag_status?.vector_backend || 'qdrant';
-      summaryEl.textContent = `${ops.total_runs || 0} ejecuciones · ${blocked} bloqueos · ${backend}`;
+      const verPart = ops.prompt_version ? ` · ${ops.prompt_version}` : '';
+      summaryEl.textContent = `${ops.total_runs || 0} ejecuciones · ${blocked} bloqueos · ${backend}${verPart}`;
     }
 
     this._renderAgentHitlActions();
@@ -1663,6 +1747,7 @@ export class DashboardViewModel {
       this._renderAgentActionImpact(null);
       this._renderAgentSpans([]);
       this._renderAgentArtifacts([]);
+      this._renderAgentFeedback(null);
       return;
     }
 
@@ -1726,6 +1811,7 @@ export class DashboardViewModel {
     this._renderAgentActionImpact(res);
     this._renderAgentSpans(res.telemetry_trace?.spans || []);
     this._renderAgentArtifacts(res.artifacts || []);
+    this._renderAgentFeedback(res);
 
     if (citationsEl) {
       this._clearElement(citationsEl);
@@ -1932,10 +2018,64 @@ export class DashboardViewModel {
       Toast.success(approve ? 'Acción agéntica aprobada y ejecutada.' : 'Propuesta agéntica rechazada.');
     } catch (err) {
       console.error('Error confirmando acción HITL:', err);
-      Toast.error(err?.message || 'Permiso insuficiente o error confirmando acción.');
+      if (err?.status === 423 || /kill\s*switch/i.test(err?.message || '')) {
+        this.state.agentKillSwitch = { active: true, reason: err.message, updated_by: 'admin' };
+        this._renderAgentMonitor();
+        Toast.error(`🛑 ${err.message || 'Kill Switch activo (HTTP 423).'}`);
+      } else {
+        Toast.error(err?.message || 'Permiso insuficiente o error confirmando acción.');
+      }
     } finally {
       if (btn) btn.disabled = false;
     }
+  }
+
+  _renderAgentFeedback(res) {
+    const container = document.getElementById('agent-res-feedback');
+    if (!container) return;
+    this._clearElement(container);
+    if (!res?.trace_id) return;
+
+    const currentVote = res.feedback_vote || '';
+    container.textContent = `Satisfacción respuesta: ${currentVote || 'sin voto'}`;
+    if (typeof container.appendChild !== 'function') return;
+
+    container.textContent = '';
+    const lbl = document.createElement('span');
+    lbl.textContent = '¿Útil?';
+    if (lbl.style) {
+      lbl.style.fontSize = '10px';
+      lbl.style.color = 'var(--text-muted)';
+    }
+    this._appendChildSafe(container, lbl);
+
+    const submitVote = async (vote) => {
+      if (typeof AgentService === 'undefined') return;
+      try {
+        await AgentService.submitTraceFeedback(res.trace_id, vote);
+        res.feedback_vote = vote;
+        this._renderAgentFeedback(res);
+        await this._loadAgentMonitor();
+        Toast.success(vote === 'up' ? '👍 Voto positivo registrado.' : '👎 Feedback registrado.');
+      } catch (err) {
+        Toast.error(err?.message || 'No se pudo registrar el voto.');
+      }
+    };
+
+    const upBtn = document.createElement('button');
+    upBtn.type = 'button';
+    upBtn.className = `agent-feedback-btn${currentVote === 'up' ? ' voted' : ''}`;
+    upBtn.textContent = '👍';
+    upBtn.addEventListener?.('click', () => submitVote('up'));
+
+    const downBtn = document.createElement('button');
+    downBtn.type = 'button';
+    downBtn.className = `agent-feedback-btn${currentVote === 'down' ? ' voted' : ''}`;
+    downBtn.textContent = '👎';
+    downBtn.addEventListener?.('click', () => submitVote('down'));
+
+    this._appendChildSafe(container, upBtn);
+    this._appendChildSafe(container, downBtn);
   }
 
   _renderAgentMemory() {
@@ -1964,8 +2104,12 @@ export class DashboardViewModel {
       el.textContent = 'Eval Suite LLMOps: pendiente de ejecución';
       return;
     }
+    const verPart = ev.prompt_version ? ` [${ev.prompt_version}]` : '';
+    const deltaPart = ev.delta_pct != null
+      ? ` (Δ ${Number(ev.delta_pct) >= 0 ? '+' : ''}${Number(ev.delta_pct).toFixed(1)}%)`
+      : '';
     const cats = ev.categories ? Object.entries(ev.categories).map(([k, v]) => `${k}:${v.passed}/${v.total}`).join(' · ') : '';
-    el.textContent = `Eval Suite: ${ev.passed}/${ev.total} (${ev.score_pct}%) · ${String(ev.status || '').toUpperCase()}${cats ? ` | ${cats}` : ''}`;
+    el.textContent = `Eval Suite: ${ev.passed}/${ev.total} (${ev.score_pct}%) · ${String(ev.status || '').toUpperCase()}${verPart}${deltaPart}${cats ? ` | ${cats}` : ''}`;
   }
 
   renderAltimetry() {

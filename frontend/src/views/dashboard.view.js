@@ -309,12 +309,14 @@ export class DashboardView {
             <div class="card-title" style="display:flex;align-items:center;gap:6px;font-size:13px">
               <span>🧠</span> Agente IA Operativo (LangGraph + RAG)
             </div>
-            <div class="card-subtitle" style="font-size:11px" id="agent-llmops-summary">Qdrant RAG · 18 herramientas · Guardrails IN/OUT</div>
+            <div class="card-subtitle" style="font-size:11px" id="agent-llmops-summary">Qdrant RAG · 19 herramientas · Guardrails IN/OUT</div>
           </div>
           <div style="display:flex;align-items:center;gap:4px;flex-wrap:wrap">
             <a href="#/agent" class="btn btn-primary btn-sm" id="btn-open-agent-workspace" style="font-size:9px;padding:2px 8px">Abrir Centro Agéntico</a>
             <span class="badge badge-info" id="agent-autonomy-badge" style="font-size:9px">SUPERVISADO (HITL)</span>
             <button type="button" class="btn btn-secondary btn-sm" id="btn-agent-autonomy-toggle" style="font-size:9px;padding:2px 6px" title="Alternar entre Supervisado (HITL) y Autónomo Total (solo Admin)">Cambiar Modo</button>
+            <span class="badge badge-success" id="agent-killswitch-badge" style="font-size:9px">KS OFF</span>
+            <button type="button" class="btn btn-danger btn-sm" id="btn-agent-killswitch" style="font-size:9px;padding:2px 6px" title="Parada de emergencia Kill Switch (solo Admin)">🛑 Kill Switch</button>
             <span class="badge badge-info" id="agent-guardrail-badge" style="font-size:10px">LISTO</span>
           </div>
         </div>
@@ -325,7 +327,7 @@ export class DashboardView {
             <button type="button" class="btn btn-secondary btn-sm" data-agent-scenario="shift_briefing" style="font-size:10px;padding:3px 7px" title="Resume salud real de sensores, zonas y alertas abiertas">Briefing Turno</button>
             <button type="button" class="btn btn-secondary btn-sm" data-agent-scenario="prompt_injection" style="font-size:10px;padding:3px 7px" title="Prueba bloqueo automático de Prompt Injection y cinético">Prompt Injection</button>
             <button type="button" class="btn btn-secondary btn-sm" id="btn-agent-proactive-sim" style="font-size:10px;padding:3px 7px" title="Dispara respuesta proactiva ante incursión CRITICAL">Respuesta Proactiva</button>
-            <button type="button" class="btn btn-secondary btn-sm" id="btn-agent-eval-run" style="font-size:10px;padding:3px 7px" title="Ejecuta Eval Suite automatizada de 24 casos">Eval 24 casos</button>
+            <button type="button" class="btn btn-secondary btn-sm" id="btn-agent-eval-run" style="font-size:10px;padding:3px 7px" title="Ejecuta Eval Suite automatizada de 28 casos">Eval 28 casos</button>
             <button type="button" class="btn btn-secondary btn-sm" id="btn-agent-new-session" style="font-size:10px;padding:3px 7px" title="Iniciar nueva sesión de conversación">Nueva Sesión</button>
           </div>
           <label for="agent-query-input" style="font-size:11px;color:var(--text-secondary)">Consulta u orden operativa al Agente IA (verificada por Guardrails y RBAC)</label>
@@ -349,6 +351,7 @@ export class DashboardView {
             <div id="agent-res-spans" style="display:flex;flex-direction:column;gap:3px"></div>
             <div id="agent-res-artifacts" style="display:flex;flex-direction:column;gap:4px"></div>
             <ul id="agent-res-citations" style="font-size:10px;color:var(--text-muted);padding-left:16px;margin:2px 0 0"></ul>
+            <div id="agent-res-feedback" style="display:flex;align-items:center;gap:6px;flex-wrap:wrap;padding-top:4px;border-top:1px solid rgba(255,255,255,0.06)"></div>
           </section>
           <div style="border-top:1px solid rgba(255,255,255,0.08);padding-top:6px;display:flex;flex-direction:column;gap:5px">
             <div style="font-size:10px;font-weight:600;color:var(--text-secondary)">Propuestas Human-in-the-Loop (HITL)</div>

@@ -515,6 +515,7 @@ export const Layout = {
   _agentEventsBound: false,
   _lastAgentMode: 'supervised',
   _lastAgentPending: 0,
+  _lastKillSwitchActive: false,
 
   _bindGlobalAgentEvents() {
     if (this._agentEventsBound || typeof WebSocketService === 'undefined' || typeof WebSocketService.on !== 'function') {
@@ -557,6 +558,19 @@ export const Layout = {
         this.updateAgentBadge(this._lastAgentPending, data.mode);
       }
     });
+
+    WebSocketService.on('agent_kill_switch_update', (data) => {
+      this._lastKillSwitchActive = Boolean(data?.active);
+      this.updateAgentBadge(this._lastAgentPending, this._lastAgentMode, this._lastKillSwitchActive);
+      if (this._lastKillSwitchActive) {
+        Toast.error('🛑 KILL SWITCH ACTIVO: acciones autónomas y escrituras congeladas.');
+      } else {
+        Toast.success('🟢 Kill Switch desactivado: operación agéntica reanudada.');
+      }
+      if (typeof window !== 'undefined' && typeof CustomEvent !== 'undefined') {
+        window.dispatchEvent(new CustomEvent('aeroguard:agent-effect', { detail: { type: 'kill_switch', data } }));
+      }
+    });
   },
 
   async refreshAgentBadge(overrideMode = undefined) {
@@ -564,33 +578,49 @@ export const Layout = {
       return;
     }
     try {
-      const [sumRes, actRes] = await Promise.allSettled([
+      const [sumRes, actRes, ksRes] = await Promise.allSettled([
         overrideMode ? Promise.resolve({ data: { autonomy_mode: overrideMode } }) : AgentService.getAutonomyMode?.(),
         AgentService.listActions?.('pending_approval', 25),
+        AgentService.getKillSwitch?.(),
       ]);
       const mode = overrideMode || sumRes?.value?.data?.autonomy_mode || sumRes?.value?.data?.mode || this._lastAgentMode || 'supervised';
       const pending = Array.isArray(actRes?.value?.data) ? actRes.value.data.length : this._lastAgentPending;
-      this.updateAgentBadge(pending, mode);
+      const ksActive = ksRes?.status === 'fulfilled' && ksRes.value?.data
+        ? Boolean(ksRes.value.data.active)
+        : this._lastKillSwitchActive;
+      this.updateAgentBadge(pending, mode, ksActive);
     } catch {
       // Silencioso si el backend aún no responde o está en vista pública
     }
   },
 
-  updateAgentBadge(pendingCount = 0, autonomyMode = undefined) {
+  updateAgentBadge(pendingCount = 0, autonomyMode = undefined, killSwitchActive = undefined) {
     if (autonomyMode) this._lastAgentMode = autonomyMode;
+    if (killSwitchActive !== undefined) this._lastKillSwitchActive = Boolean(killSwitchActive);
     this._lastAgentPending = Number(pendingCount) || 0;
     const mode = String(this._lastAgentMode || 'supervised').toLowerCase();
+    const ksActive = Boolean(this._lastKillSwitchActive);
 
+    const pill = document.getElementById('topbar-agent-pill');
     const pillText = document.getElementById('topbar-agent-text');
     const pillDot = document.getElementById('topbar-agent-mode-dot');
     const pillCount = document.getElementById('topbar-agent-pending');
     const navBadge = document.getElementById('badge-agent');
 
+    if (pill) {
+      pill.classList?.toggle('kill-switch-active', ksActive);
+    }
     if (pillText) {
-      pillText.textContent = mode === 'autonomous' ? '🤖 Agente: AUTÓNOMO' : '🤖 Agente: SUPERVISADO';
+      if (ksActive) {
+        pillText.textContent = '🛑 KILL SWITCH ACTIVO';
+      } else {
+        pillText.textContent = mode === 'autonomous' ? '🤖 Agente: AUTÓNOMO' : '🤖 Agente: SUPERVISADO';
+      }
     }
     if (pillDot) {
-      pillDot.className = `status-dot ${mode === 'autonomous' ? 'status-warning' : 'status-online'}`;
+      pillDot.className = ksActive
+        ? 'status-dot status-offline'
+        : `status-dot ${mode === 'autonomous' ? 'status-warning' : 'status-online'}`;
     }
     if (pillCount) {
       if (this._lastAgentPending > 0) {
