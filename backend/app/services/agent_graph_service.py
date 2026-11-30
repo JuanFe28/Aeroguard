@@ -26,7 +26,7 @@ import re
 import time
 import unicodedata
 from datetime import datetime, timezone
-from typing import Any, Literal, Mapping, Optional, TypedDict
+from typing import Any, Literal, Mapping, Optional, Sequence, TypedDict
 
 import httpx
 import structlog
@@ -112,6 +112,9 @@ class AgentGraphState(TypedDict, total=False):
     candidate_output: dict[str, Any]
     provider: str
     estimated_tokens: int
+    prompt_tokens: int
+    completion_tokens: int
+    synthesis_attempted: bool
     guardrail_out_passed: bool
     guardrail_out_retryable: bool
     guardrail_out_reason: str
@@ -133,6 +136,128 @@ def _ascii_lower(text: str) -> str:
     return "".join(ch for ch in decomposed if not unicodedata.combining(ch)).lower()
 
 
+def _truncate_clean(text: str, max_chars: int, *, preserve_newlines: bool = False) -> str:
+    """Recorta texto en límite de oración o palabra completa sin partir palabras a la mitad."""
+    raw = str(text or "")
+    if preserve_newlines:
+        cleaned = re.sub(r"[ \t]+", " ", raw)
+        cleaned = re.sub(r"\n{3,}", "\n\n", cleaned).strip()
+    else:
+        cleaned = re.sub(r"\s+", " ", raw).strip()
+
+    if max_chars <= 0:
+        return ""
+    if len(cleaned) <= max_chars:
+        return cleaned
+    if max_chars <= 3:
+        return cleaned[:max_chars]
+
+    limit = max_chars - 3
+    window = cleaned[: limit + 1]
+    min_sentence = max(16, int(limit * 0.45))
+    sentence_cut = -1
+    for m in re.finditer(r"[.!?](?=\s|$)", window[:limit]):
+        if m.end() >= min_sentence:
+            sentence_cut = m.end()
+    if sentence_cut > 0:
+        return cleaned[:sentence_cut].rstrip()
+
+    cut = max(window.rfind(" "), window.rfind("\n"))
+    piece = (cleaned[:cut] if cut >= max(8, limit // 3) else cleaned[:limit]).rstrip(" ,;:-–—(")
+    if not piece:
+        piece = cleaned[:limit].rstrip()
+    return f"{piece}..."
+
+
+def _extract_usage_tokens(
+    usage: Optional[Mapping[str, Any]],
+    *,
+    prompt_chars: int = 0,
+    completion_chars: int = 0,
+) -> tuple[int, int, int]:
+    """Extrae prompt_tokens, completion_tokens y total reales del proveedor (con respaldo conservador)."""
+    u = usage if isinstance(usage, Mapping) else {}
+    try:
+        pt = int(u.get("prompt_tokens") or 0)
+    except (TypeError, ValueError):
+        pt = 0
+    try:
+        ct = int(u.get("completion_tokens") or 0)
+    except (TypeError, ValueError):
+        ct = 0
+    try:
+        tt = int(u.get("total_tokens") or 0)
+    except (TypeError, ValueError):
+        tt = 0
+
+    if pt > 0 or ct > 0:
+        total = tt if tt >= (pt + ct) else (pt + ct)
+        return pt, ct, total
+    if tt > 0:
+        return tt, 0, tt
+
+    est_pt = max(40, int(prompt_chars // 4))
+    est_ct = max(20, int(completion_chars // 4))
+    return est_pt, est_ct, est_pt + est_ct
+
+
+_RAG_INTENT_PATTERN = re.compile(
+    r"\b("
+    r"protocolo|protocolos|normativa|norma|regla|reglas|reglamento|rac\s*100|aerocivil|"
+    r"cota\s*120|120\s*m|jamming|inhibicion|derribo|legal|marco\s*legal|"
+    r"crisp-dm|random\s+forest|regresion\s+logistica|k-?means|arima|modelo|modelos|"
+    r"postgis|gist|arquitectura|rbac|procedimiento|politica|guia|documentacion|"
+    r"cita|citas|manual|criterio|criterios|bird_false_pos|revision\s+humana|"
+    r"el\s+dorado|palonegro"
+    r")\b",
+    re.IGNORECASE,
+)
+_CONVERSATIONAL_STOPWORDS = {
+    "pero", "que", "como", "esta", "esto", "para", "por", "con", "sin", "los", "las",
+    "una", "uno", "hay", "son", "del", "mas", "muy", "solo", "ahora", "aqui", "dime",
+    "dame", "favor", "hola", "todo", "bien", "algo", "nada", "pasa", "estamos", "tiene",
+    "tengo", "puede", "puedes", "quiero", "cual", "cuales", "sobre", "entre", "desde",
+    "hacia", "esta", "estan", "ese", "esa", "eso",
+}
+
+
+def _meaningful_query_tokens(query: str) -> list[str]:
+    return [
+        tok
+        for tok in re.findall(r"[a-z0-9_]{3,}", _ascii_lower(query))
+        if tok not in _CONVERSATIONAL_STOPWORDS
+    ]
+
+
+def _should_attach_rag_excerpt(
+    query: str,
+    citations: Sequence[Mapping[str, Any]],
+    *,
+    has_db_evidence: bool,
+) -> bool:
+    if not citations:
+        return False
+    top_score = float(citations[0].get("score") or 0.0)
+    if _RAG_INTENT_PATTERN.search(_ascii_lower(query or "")):
+        return top_score >= 0.12
+    meaningful = _meaningful_query_tokens(query)
+    if len(meaningful) < 2:
+        return False
+    if has_db_evidence:
+        return top_score >= 0.38 and len(meaningful) >= 3
+    return top_score >= 0.35
+
+
+def _relevant_rag_for_prompt(query: str, citations: list[dict[str, Any]]) -> list[dict[str, Any]]:
+    if not citations:
+        return []
+    if _RAG_INTENT_PATTERN.search(_ascii_lower(query or "")):
+        return citations
+    if len(_meaningful_query_tokens(query)) < 2:
+        return []
+    return [c for c in citations if float(c.get("score") or 0.0) >= 0.28]
+
+
 def _append_span(
     spans: Optional[list[dict[str, Any]]],
     *,
@@ -149,9 +274,9 @@ def _append_span(
             "span": span,
             "status": status,
             "duration_ms": duration_ms,
-            "detail": detail[:220],
-            "input_summary": input_summary[:180],
-            "output_summary": output_summary[:180],
+            "detail": _truncate_clean(detail, 220),
+            "input_summary": _truncate_clean(input_summary, 180),
+            "output_summary": _truncate_clean(output_summary, 180),
         }
     )
     return out
@@ -206,7 +331,7 @@ async def _node_perceive(state: AgentGraphState, config: RunnableConfig) -> dict
             f"hist={len(ctx['history'])}, ltm={len(ltm)}, "
             f"resumen={'si' if ctx['context_summary'] else 'no'}, modo={autonomy_mode}, ks={'on' if ks_active else 'off'}"
         ),
-        input_summary=f"query={str(state.get('query', ''))[:100]} | role={state.get('user_role', 'analyst')}",
+        input_summary=f"query={_truncate_clean(str(state.get('query', '')), 100)} | role={state.get('user_role', 'analyst')}",
         output_summary=f"autonomy={autonomy_mode}, kill_switch={ks_active}, ltm={len(ltm)}",
     )
     return {
@@ -334,7 +459,7 @@ async def _node_retrieve_rag(state: AgentGraphState, config: RunnableConfig) -> 
         status="ok",
         duration_ms=ms,
         detail=f"{len(citations)} citas ({st['vector_backend']})",
-        input_summary=str(state.get("query", ""))[:100],
+        input_summary=_truncate_clean(str(state.get("query", "")), 100),
         output_summary=", ".join(str(c.get("source", "")) for c in citations[:3]) or "0 citas",
     )
     return {
@@ -411,6 +536,8 @@ def _deterministic_plan_step(state: AgentGraphState) -> tuple[list[dict[str, Any
                     "estado", "operativ", "activ", "ave", "pajaro", "falso positivo",
                     "geocerca", "perimetro", "resuelve", "resolver", "descarta",
                     "inspecciona", "analiza", "critica", "vuelo", "intrus",
+                    "peligro", "riesgo", "seguro", "novedad", "pasando", "si o no",
+                    "emergencia", "tranquilo",
                 )
             )
         )
@@ -428,6 +555,7 @@ def _deterministic_plan_step(state: AgentGraphState) -> tuple[list[dict[str, Any
                         "ave", "pajaro", "falso positivo", "geocerca", "perimetro",
                         "resuelve", "resolver", "descarta", "inspecciona", "analiza",
                         "critica", "intrus",
+                        "peligro", "riesgo", "seguro", "novedad", "pasando", "si o no",
                     )
                 )
             )
@@ -440,6 +568,8 @@ def _deterministic_plan_step(state: AgentGraphState) -> tuple[list[dict[str, Any
             for k in (
                 "alerta", "briefing", "turno", "estado", "operativ", "incidente",
                 "falso positivo", "ave", "escala", "reconoce", "triaje", "amenaza", "critica",
+                "peligro", "riesgo", "seguro", "novedad", "pasando", "si o no",
+                "emergencia", "tranquilo",
             )
         )
         if wants_alerts_read and "list_open_alerts" not in already_called:
@@ -680,9 +810,133 @@ def _deterministic_plan_step(state: AgentGraphState) -> tuple[list[dict[str, Any
     return [], _build_deterministic_summary(state)
 
 
+def _severity_rank(level: Any) -> int:
+    val = _ascii_lower(str(level or "").strip())
+    if val in {"critical", "critica", "critico", "severe"}:
+        return 4
+    if val in {"high", "alta", "alto"}:
+        return 3
+    if val in {"medium", "media", "moderado", "review"}:
+        return 2
+    if val in {"low", "baja", "bajo", "info"}:
+        return 1
+    return 0
+
+
+def _is_bird_false_positive_alert(alert: Mapping[str, Any]) -> bool:
+    blob = _ascii_lower(f"{alert.get('title', '')} {alert.get('message', '')} {alert.get('alert_type', '')}")
+    return bool(re.search(r"\b(ave|aviar|bird|pajaro|falso\s+positivo)\b", blob))
+
+
+def _is_conversational_threat_question(query: str) -> bool:
+    q_norm = _ascii_lower(query or "")
+    return bool(
+        re.search(
+            r"\b(peligro|riesgo|seguro|seguridad|si\s+o\s+no|novedad|emergencia|amenaza|pasando)\b",
+            q_norm,
+        )
+    )
+
+
+def _build_direct_assessment(
+    query: str,
+    det_list: Mapping[str, Any],
+    alert_list: Mapping[str, Any],
+    insp: Mapping[str, Any],
+    goal: Optional[Mapping[str, Any]],
+    ml: Optional[Mapping[str, Any]],
+    *,
+    has_telemetry: bool,
+) -> Optional[str]:
+    """Construye una respuesta humana directa y veraz basada en los datos reales consultados."""
+    has_det = bool(det_list.get("ok")) or bool(insp.get("found"))
+    has_al = bool(alert_list.get("ok"))
+    if not (has_det or has_al):
+        return None
+
+    insp_det = insp.get("detection") if isinstance(insp.get("detection"), Mapping) else None
+    det_rows = list(det_list.get("detections") or ([] if not insp_det else [insp_det]))
+    dcnt = int(det_list.get("count", len(det_rows)))
+    al_rows = list(alert_list.get("alerts") or [])
+    acnt = int(alert_list.get("count", len(al_rows)))
+
+    if dcnt == 0 and acnt == 0:
+        if has_telemetry:
+            return None
+        return (
+            "No hay peligro activo en este momento. "
+            "Base de datos limpia: 0 detecciones activas y 0 alertas abiertas registradas (sin datos inventados)."
+        )
+
+    top_det = insp_det or (det_rows[0] if det_rows else None)
+    top_det_tag = f"DET-{str(top_det.get('id', ''))[:8]}" if top_det and top_det.get("id") else ""
+    nz = insp.get("nearest_zone") if isinstance(insp.get("nearest_zone"), Mapping) else {}
+    nz_name = str(nz.get("name") or "").strip()
+
+    det_max_rank = max((_severity_rank(d.get("threat_level")) for d in det_rows), default=0)
+    non_bird_alerts = [a for a in al_rows if not _is_bird_false_positive_alert(a)]
+    bird_alerts = [a for a in al_rows if _is_bird_false_positive_alert(a)]
+    al_max_rank = max((_severity_rank(a.get("severity")) for a in non_bird_alerts), default=0)
+    all_al_rank = max((_severity_rank(a.get("severity")) for a in al_rows), default=0)
+    tel_ml_rank = _severity_rank((ml or {}).get("threat_level")) if has_telemetry else 0
+    insp_ml_rank = _severity_rank((insp.get("predictive_ml") or {}).get("threat_level"))
+
+    effective_rank = max(det_max_rank, al_max_rank, tel_ml_rank)
+    det_word = "detección activa" if dcnt == 1 else "detecciones activas"
+    al_word = "alerta abierta" if acnt == 1 else "alertas abiertas"
+    if effective_rank >= 3 or (insp_ml_rank >= 3 and not (det_max_rank <= 1 and len(bird_alerts) == acnt and acnt > 0)):
+        lead_ref = f"detección {top_det_tag} [{top_det.get('threat_level', 'alta')}]" if top_det_tag else "actividad crítica en curso"
+        zone_note = f" cerca de {nz_name}" if nz_name else ""
+        al_note = f" y {acnt} {al_word}" if acnt > 0 else ""
+        return (
+            f"Sí, hay peligro activo en curso ({dcnt} {det_word}: "
+            f"{lead_ref}{zone_note}{al_note}). Requiere verificación humana inmediata."
+        )
+
+    if effective_rank == 2 or (all_al_rank == 2 and not bird_alerts):
+        zone_note = f" cerca de {nz_name}" if nz_name else ""
+        det_ref = f" ({top_det_tag})" if top_det_tag else ""
+        return (
+            f"Hay actividad de riesgo moderado bajo seguimiento{zone_note}{det_ref}: "
+            f"{dcnt} {det_word} y {acnt} {al_word}; conviene verificarla antes de descartar riesgo."
+        )
+
+    # Solo nivel bajo y/o alertas por posible falso positivo aviar
+    zone_suffix = f" en '{nz_name}'" if nz_name else ""
+    if acnt > 0:
+        if len(bird_alerts) == acnt:
+            top_title = _truncate_clean(str(bird_alerts[0].get("title") or ""), 70)
+            al_desc = "por posible falso positivo aviar" + (f" ({top_title})" if top_title else "")
+        else:
+            top_title = _truncate_clean(str(al_rows[0].get("title") or "riesgo bajo"), 70)
+            al_desc = f"de severidad baja ('{top_title}')"
+    else:
+        al_desc = ""
+
+    det_low_word = "detección" if dcnt == 1 else "detecciones"
+    if dcnt > 0 and acnt > 0:
+        det_ref = f" ({top_det_tag})" if top_det_tag else ""
+        return (
+            f"No hay peligro activo en este momento. "
+            f"Solo se registra{'n' if dcnt != 1 else ''} {dcnt} {det_low_word} de nivel bajo{det_ref} "
+            f"y {acnt} {al_word} {al_desc}{zone_suffix}."
+        )
+    if dcnt > 0:
+        det_ref = f" ({top_det_tag})" if top_det_tag else ""
+        return (
+            f"No hay peligro activo en este momento. "
+            f"Solo se registra{'n' if dcnt != 1 else ''} {dcnt} {det_low_word} de nivel bajo{det_ref} y 0 alertas abiertas{zone_suffix}."
+        )
+    return (
+        f"No hay peligro crítico ni drones activos confirmados; solo queda{'n' if acnt != 1 else ''} {acnt} "
+        f"{al_word} {al_desc}{zone_suffix}."
+    )
+
+
 def _build_deterministic_summary(state: AgentGraphState) -> dict[str, Any]:
     citations = state.get("rag_citations") or []
     tools = state.get("tool_outputs") or {}
+    query = str(state.get("query") or "")
     goal = tools.get("goal_decision")
     ml = tools.get("predictive_ml")
     fc = tools.get("arima_forecast")
@@ -700,6 +954,20 @@ def _build_deterministic_summary(state: AgentGraphState) -> dict[str, Any]:
     parts: list[str] = []
     action = "MONITOREAR"
     priority = "NORMAL"
+
+    direct_opening = _build_direct_assessment(
+        query,
+        det_list,
+        alert_list,
+        insp,
+        goal,
+        ml,
+        has_telemetry=bool(state.get("telemetry")),
+    )
+    if direct_opening:
+        parts.append(direct_opening)
+
+    is_threat_q = _is_conversational_threat_question(query)
 
     if goal:
         action = str(goal.get("action", "VERIFICAR_DETECCION"))
@@ -720,18 +988,24 @@ def _build_deterministic_summary(state: AgentGraphState) -> dict[str, Any]:
         nz = insp.get("nearest_zone") or {}
         im_ml = insp.get("predictive_ml") or {}
         im_goal = insp.get("goal_decision") or {}
+        det_rank = _severity_rank(d.get("threat_level"))
+        all_alerts_bird = bool(alert_list.get("alerts")) and all(
+            _is_bird_false_positive_alert(a) for a in (alert_list.get("alerts") or [])
+        )
         if not goal and im_goal:
             action = str(im_goal.get("action", action))
             raw_p = str(im_goal.get("priority", priority))
             priority = "MEDIUM" if raw_p == "REVIEW" else raw_p
         if im_ml.get("threat_level") in {"HIGH", "CRITICAL"} and priority in {"NORMAL", "MEDIUM"}:
-            priority = "CRITICAL" if (state.get("proactive") or im_ml.get("threat_level") == "CRITICAL") else "HIGH"
-        parts.append(
-            f"Inspección BD real (DET-{str(d.get('id', ''))[:8]}): altitud {d.get('altitude_m')} m, "
-            f"velocidad {d.get('speed_ms')} m/s ({d.get('speed_kmh')} km/h), amenaza={d.get('threat_level')}, "
-            f"zona más cercana '{nz.get('name', 'N/D')}' a {nz.get('distance_m', 'N/D')} m"
-            + (f", RF RiskScore={im_ml.get('risk_score')}/100." if im_ml.get("risk_score") is not None else ".")
-        )
+            if not (det_rank <= 1 and all_alerts_bird):
+                priority = "CRITICAL" if (state.get("proactive") or im_ml.get("threat_level") == "CRITICAL") else "HIGH"
+        if not (is_threat_q and det_rank <= 1):
+            parts.append(
+                f"Inspección BD real (DET-{str(d.get('id', ''))[:8]}): altitud {d.get('altitude_m')} m, "
+                f"velocidad {d.get('speed_ms')} m/s ({d.get('speed_kmh')} km/h), amenaza={d.get('threat_level')}, "
+                f"zona más cercana '{nz.get('name', 'N/D')}' a {nz.get('distance_m', 'N/D')} m"
+                + (f", RF RiskScore={im_ml.get('risk_score')}/100." if im_ml.get("risk_score") is not None else ".")
+            )
 
     if fc and fc.get("peak_forecast_14d"):
         pk = fc["peak_forecast_14d"]
@@ -739,30 +1013,31 @@ def _build_deterministic_summary(state: AgentGraphState) -> dict[str, Any]:
             f"Pronóstico {fc['model']}: pico estimado de ~{pk['predicted_high_risk']} eventos/día para {pk['date']}."
         )
 
-    if snap.get("available"):
+    if snap.get("available") and not (is_threat_q and direct_opening):
         parts.append(
             f"Estado operativo: {snap.get('active_zones_count', 'N/D')} zonas activas, "
             f"{snap.get('active_sensors_count', 'N/D')} sensores activos y {snap.get('open_alerts_count', 'N/D')} alertas abiertas."
         )
 
-    if det_list.get("ok"):
-        dcnt = int(det_list.get("count", 0))
-        if dcnt == 0 and not insp.get("found") and not state.get("telemetry"):
-            parts.append("Base de datos limpia: 0 detecciones activas registradas en PostgreSQL (sin datos inventados).")
-        elif dcnt > 0:
-            top_d = (det_list.get("detections") or [{}])[0]
-            parts.append(
-                f"Detecciones activas en BD: {dcnt} (más reciente: DET-{str(top_d.get('id', ''))[:8]} "
-                f"[{top_d.get('threat_level', 'N/D')}])."
-            )
+    if not direct_opening:
+        if det_list.get("ok"):
+            dcnt = int(det_list.get("count", 0))
+            if dcnt == 0 and not insp.get("found") and not state.get("telemetry"):
+                parts.append("Base de datos limpia: 0 detecciones activas registradas en PostgreSQL (sin datos inventados).")
+            elif dcnt > 0:
+                top_d = (det_list.get("detections") or [{}])[0]
+                parts.append(
+                    f"Detecciones activas en BD: {dcnt} (más reciente: DET-{str(top_d.get('id', ''))[:8]} "
+                    f"[{top_d.get('threat_level', 'N/D')}])."
+                )
 
-    if alert_list.get("ok"):
-        acnt = int(alert_list.get("count", 0))
-        if acnt == 0 and not state.get("telemetry"):
-            parts.append("0 alertas abiertas pendientes.")
-        elif acnt > 0:
-            top_a = (alert_list.get("alerts") or [{}])[0]
-            parts.append(f"Alertas abiertas en BD: {acnt} (principal: '{top_a.get('title', 'Sin título')}').")
+        if alert_list.get("ok"):
+            acnt = int(alert_list.get("count", 0))
+            if acnt == 0 and not state.get("telemetry"):
+                parts.append("0 alertas abiertas pendientes.")
+            elif acnt > 0:
+                top_a = (alert_list.get("alerts") or [{}])[0]
+                parts.append(f"Alertas abiertas en BD: {acnt} (principal: '{top_a.get('title', 'Sin título')}').")
 
     if sensor_list.get("ok"):
         scnt = int(sensor_list.get("count", 0))
@@ -775,7 +1050,7 @@ def _build_deterministic_summary(state: AgentGraphState) -> dict[str, Any]:
             parts.append(f"Salud de sensores: {scnt}/{scnt} sensores en estado activo.")
 
     if ltm:
-        parts.append(f"Memoria de largo plazo aplicada ({ltm[0]['key']}): {ltm[0]['content'][:140]}")
+        parts.append(f"Memoria de largo plazo aplicada ({ltm[0]['key']}): {_truncate_clean(ltm[0]['content'], 140)}")
 
     if mem_saved:
         parts.append(f"Memoria actualizada: {', '.join(mem_saved)}.")
@@ -814,21 +1089,31 @@ def _build_deterministic_summary(state: AgentGraphState) -> dict[str, Any]:
     if state.get("circuit_breaker_tripped"):
         parts.append(f"Circuit breaker activado tras {settings.AGENT_CIRCUIT_BREAKER_THRESHOLD} errores consecutivos de herramientas.")
 
-    if state.get("token_budget_exceeded"):
-        parts.append("Presupuesto máximo de tokens por ejecución alcanzado; respuesta consolidada.")
-
-    if citations:
+    has_db_evidence = bool(
+        det_list.get("ok")
+        or alert_list.get("ok")
+        or insp.get("found")
+        or snap.get("available")
+        or goal
+        or ml
+        or fc
+        or executed
+        or proposed
+        or artifacts
+    )
+    attach_rag = _should_attach_rag_excerpt(query, citations, has_db_evidence=has_db_evidence)
+    if attach_rag and citations:
         top_c = citations[0]
         raw_snip = str(top_c.get("snippet") or "")
         clean_snip = re.sub(r"[#*`]+", "", raw_snip)
-        clean_snip = re.sub(r"\s+", " ", clean_snip).strip()[:180]
+        clean_snip = _truncate_clean(clean_snip, 180)
         clean_sec = re.sub(r"[#*`]+", "", str(top_c.get("section") or "")).strip()
         parts.append(f"Protocolo ({top_c['source']} · {clean_sec}): {clean_snip}")
 
     summary = "\n".join(parts).strip() or "Consulta procesada con respaldo documental C-UAS."
-    cite_ids = [c["doc_id"] for c in citations[:3] if c.get("doc_id")]
+    cite_ids = [c["doc_id"] for c in citations[:3] if c.get("doc_id")] if (attach_rag or not state.get("tools_called")) else []
     return {
-        "summary": summary[:2400],
+        "summary": _truncate_clean(summary, 2400, preserve_newlines=True),
         "recommended_action": action,
         "priority": priority,
         "confidence_note": "Evaluación multi-paso fundamentada en herramientas verificables, memoria operativa y RAG (sujeta a revisión humana).",
@@ -899,7 +1184,7 @@ def _parse_json_or_wrap(raw_text: str, state: AgentGraphState) -> dict[str, Any]
             return parsed
 
         normalized = dict(parsed)
-        normalized["summary"] = raw_summary.strip()[:2400]
+        normalized["summary"] = _truncate_clean(raw_summary, 2400, preserve_newlines=True)
 
         raw_prio = str(normalized.get("priority") or "").strip().upper()
         mapped_prio = _PRIORITY_ALIASES.get(raw_prio, raw_prio)
@@ -910,12 +1195,12 @@ def _parse_json_or_wrap(raw_text: str, state: AgentGraphState) -> dict[str, Any]
         raw_action = str(normalized.get("recommended_action") or "").strip()
         if len(raw_action) < 3:
             raw_action = "APROBACION_HUMANA_REQUERIDA" if has_proposed else "VERIFICAR_DETECCION"
-        normalized["recommended_action"] = raw_action[:120]
+        normalized["recommended_action"] = _truncate_clean(raw_action, 120)
 
         raw_note = str(normalized.get("confidence_note") or "").strip()
         if len(raw_note) < 5:
             raw_note = "Respuesta consolidada con respaldo de herramientas y RAG C-UAS (revisión humana obligatoria)."
-        normalized["confidence_note"] = raw_note[:400]
+        normalized["confidence_note"] = _truncate_clean(raw_note, 400)
 
         raw_cites = normalized.get("citations")
         if isinstance(raw_cites, list):
@@ -929,7 +1214,11 @@ def _parse_json_or_wrap(raw_text: str, state: AgentGraphState) -> dict[str, Any]
                     clean_cites.append(val)
             normalized["citations"] = clean_cites[:8]
         else:
-            normalized["citations"] = [c["doc_id"] for c in (state.get("rag_citations") or [])[:3] if c.get("doc_id")]
+            normalized["citations"] = [
+                c["doc_id"]
+                for c in _relevant_rag_for_prompt(state.get("query", ""), state.get("rag_citations") or [])[:3]
+                if c.get("doc_id")
+            ]
 
         normalized.setdefault("tools_used", list(state.get("tools_called") or []))
         normalized.setdefault("proposed_actions", list(state.get("proposed_actions") or []))
@@ -938,9 +1227,10 @@ def _parse_json_or_wrap(raw_text: str, state: AgentGraphState) -> dict[str, Any]
         normalized["human_review_required"] = True
         return normalized
 
-    citations = [c["doc_id"] for c in (state.get("rag_citations") or [])[:3] if c.get("doc_id")]
+    rel_cites = _relevant_rag_for_prompt(state.get("query", ""), state.get("rag_citations") or [])
+    citations = [c["doc_id"] for c in rel_cites[:3] if c.get("doc_id")]
     return {
-        "summary": cleaned[:2400] or "Evaluación completada con respaldo de herramientas.",
+        "summary": _truncate_clean(cleaned, 2400, preserve_newlines=True) or "Evaluación completada con respaldo de herramientas.",
         "recommended_action": "APROBACION_HUMANA_REQUERIDA" if has_proposed else "VERIFICAR_DETECCION",
         "priority": "HIGH" if has_proposed else "MEDIUM",
         "confidence_note": "Respuesta consolidada por LLM (sujeta a verificación humana).",
@@ -953,23 +1243,32 @@ def _parse_json_or_wrap(raw_text: str, state: AgentGraphState) -> dict[str, Any]
     }
 
 
+_AGENT_SYSTEM_PROMPT = (
+    "Eres el Agente Táctico Defensivo de AeroGuard C-UAS (prompt cuas-agent-v2.1). "
+    "Dispones de 19 herramientas reales sobre PostgreSQL/PostGIS, ML, ARIMA, memoria de largo plazo, RAG y acciones operativas: "
+    "consulta siempre datos reales con list_active_detections, list_open_alerts, list_sensors_health e inspect_detection_full "
+    "antes de emitir un diagnóstico o actuar. "
+    "RESPUESTA DIRECTA PRIMERO: Contesta primero y de forma clara y humana a lo que pregunta el operador. "
+    "Si pregunta '¿hay peligro?', '¿estamos seguros?' o '¿pero sí o no?', abre inmediatamente con 'No, actualmente no hay peligro activo...' "
+    "o 'Sí, hay una amenaza activa...' respaldado con el dato real observado en BD. "
+    "INTERPRETACIÓN OPERATIVA: Usa los resultados de inspect_detection_full, list_active_detections y list_open_alerts para dar una conclusión concreta "
+    "(distinguiendo intrusiones high/critical de detecciones low o posibles falsos positivos aviares) en lugar de listar telemetría cruda sin concluir. "
+    "SIN RELLENO TÉCNICO IRRELEVANTE: NO pegues ni cites fragmentos de PostGIS/GiST, métricas CRISP-DM/Random Forest ni manuales "
+    "si el operador no preguntó por arquitectura, modelos ni normativa. "
+    "REGLA ANTI-ALUCINACIÓN ESTRICTA: NUNCA inventes detecciones, coordenadas, telemetría, IDs ni alertas; si la BD tiene 0 "
+    "registros activos, infórmalo explícitamente sin fabricar cifras. "
+    "REGLA DE ACCIÓN REAL: Cuando el operador pida ejecutar una acción (crear alerta, proponer/crear geocerca temporal, "
+    "cambiar estado de sensor, resolver detección, generar reporte PDF/Excel, guardar memoria o simular un escenario con "
+    "trigger_simulation_scenario), DEBES invocar la herramienta correspondiente — nunca te limites a describir en texto lo que harías. "
+    "Según el modo de autonomía activo (`supervised` = HITL obligatorio para acciones de alto impacto; `autonomous` = ejecución automática "
+    "auditada manteniendo RBAC), las mutaciones quedan persistidas en BD y reflejadas en toda la interfaz web. "
+    "Usa únicamente hechos observados en herramientas y citas RAG. Prohibido recomendar jamming, inhibición RF o derribo. "
+    "Cuando termines de llamar herramientas, responde en JSON con las claves: "
+    "summary, recommended_action, priority (NORMAL|MEDIUM|HIGH|CRITICAL|INDETERMINATE), confidence_note, citations."
+)
+
+
 def _build_initial_llm_messages(state: AgentGraphState) -> list[dict[str, Any]]:
-    system_prompt = (
-        "Eres el Agente Táctico Defensivo de AeroGuard C-UAS. "
-        "Dispones de 19 herramientas reales sobre PostgreSQL/PostGIS, ML, ARIMA, memoria de largo plazo, RAG y acciones operativas: "
-        "consulta siempre datos reales con list_active_detections, list_open_alerts, list_sensors_health e inspect_detection_full "
-        "antes de emitir un diagnóstico o actuar. "
-        "REGLA ANTI-ALUCINACIÓN ESTRICTA: NUNCA inventes detecciones, coordenadas, telemetría, IDs ni alertas; si la BD tiene 0 "
-        "registros activos, infórmalo explícitamente sin fabricar cifras. "
-        "REGLA DE ACCIÓN REAL: Cuando el operador pida ejecutar una acción (crear alerta, proponer/crear geocerca temporal, "
-        "cambiar estado de sensor, resolver detección, generar reporte PDF/Excel, guardar memoria o simular un escenario con "
-        "trigger_simulation_scenario), DEBES invocar la herramienta correspondiente — nunca te limites a describir en texto lo que harías. "
-        "Según el modo de autonomía activo (`supervised` = HITL obligatorio para acciones de alto impacto; `autonomous` = ejecución automática "
-        "auditada manteniendo RBAC), las mutaciones quedan persistidas en BD y reflejadas en toda la interfaz web. "
-        "Usa únicamente hechos observados en herramientas y citas RAG. Prohibido recomendar jamming, inhibición RF o derribo. "
-        "Cuando termines de llamar herramientas, responde en JSON con las claves: "
-        "summary, recommended_action, priority (NORMAL|MEDIUM|HIGH|CRITICAL|INDETERMINATE), confidence_note, citations."
-    )
     user_context = {
         "query": state["query"],
         "proactive": bool(state.get("proactive", False)),
@@ -977,15 +1276,166 @@ def _build_initial_llm_messages(state: AgentGraphState) -> list[dict[str, Any]]:
         "context_summary": state.get("context_summary"),
         "recent_history": state.get("memory_history") or [],
         "long_term_memories": state.get("long_term_memories") or [],
-        "rag_citations": state.get("rag_citations") or [],
+        "rag_citations": _relevant_rag_for_prompt(state["query"], state.get("rag_citations") or []),
         "telemetry": state.get("telemetry"),
         "zone": state.get("zone"),
         "user_role": state.get("user_role"),
     }
     return [
-        {"role": "system", "content": system_prompt},
+        {"role": "system", "content": _AGENT_SYSTEM_PROMPT},
         {"role": "user", "content": json.dumps(user_context, ensure_ascii=False)},
     ]
+
+
+def _compact_tool_outputs_for_synthesis(tool_outputs: Mapping[str, Any]) -> dict[str, Any]:
+    compact: dict[str, Any] = {}
+    for key, val in tool_outputs.items():
+        if not isinstance(val, Mapping):
+            compact[key] = val
+            continue
+        if key == "list_active_detections":
+            compact[key] = {
+                "ok": val.get("ok"),
+                "count": val.get("count", 0),
+                "detections": [
+                    {
+                        "id": str(d.get("id", ""))[:12],
+                        "drone_id": d.get("drone_id"),
+                        "threat_level": d.get("threat_level"),
+                        "altitude": d.get("altitude"),
+                        "speed": d.get("speed"),
+                    }
+                    for d in (val.get("detections") or [])[:5]
+                    if isinstance(d, Mapping)
+                ],
+            }
+        elif key == "list_open_alerts":
+            compact[key] = {
+                "ok": val.get("ok"),
+                "count": val.get("count", 0),
+                "alerts": [
+                    {
+                        "id": str(a.get("id", ""))[:12],
+                        "severity": a.get("severity"),
+                        "alert_type": a.get("alert_type"),
+                        "title": _truncate_clean(str(a.get("title") or ""), 100),
+                        "status": a.get("status"),
+                    }
+                    for a in (val.get("alerts") or [])[:5]
+                    if isinstance(a, Mapping)
+                ],
+            }
+        elif key == "inspect_detection_full":
+            d = val.get("detection") if isinstance(val.get("detection"), Mapping) else {}
+            nz = val.get("nearest_zone") if isinstance(val.get("nearest_zone"), Mapping) else {}
+            pm = val.get("predictive_ml") if isinstance(val.get("predictive_ml"), Mapping) else {}
+            gd = val.get("goal_decision") if isinstance(val.get("goal_decision"), Mapping) else {}
+            compact[key] = {
+                "found": val.get("found"),
+                "detection": {
+                    "id": str(d.get("id", ""))[:12],
+                    "threat_level": d.get("threat_level"),
+                    "altitude_m": d.get("altitude_m"),
+                    "speed_ms": d.get("speed_ms"),
+                } if d else None,
+                "nearest_zone": {"name": nz.get("name"), "distance_m": nz.get("distance_m")} if nz else None,
+                "predictive_ml": {"threat_level": pm.get("threat_level"), "risk_score": pm.get("risk_score")} if pm else None,
+                "goal_decision": {"action": gd.get("action"), "priority": gd.get("priority")} if gd else None,
+            }
+        else:
+            raw_dump = json.dumps(val, ensure_ascii=False, default=str)
+            compact[key] = val if len(raw_dump) <= 600 else {"summary_json": _truncate_clean(raw_dump, 600)}
+    return compact
+
+
+def _build_synthesis_messages(state: AgentGraphState) -> list[dict[str, Any]]:
+    synthesis_payload = {
+        "instruccion": (
+            "Las herramientas ya fueron ejecutadas. Redacta ÚNICAMENTE la respuesta final en JSON válido "
+            "(claves: summary, recommended_action, priority, confidence_note, citations), contestando primero "
+            "de forma directa, natural y clara a la pregunta del operador usando solo estos resultados observados. "
+            "No solicites herramientas ni pegues fragmentos técnicos irrelevantes."
+        ),
+        "query": state.get("query", ""),
+        "recent_history": (state.get("memory_history") or [])[-4:],
+        "autonomy_mode": state.get("autonomy_mode", "supervised"),
+        "kill_switch_active": bool(state.get("kill_switch_active", False)),
+        "tools_called": list(state.get("tools_called") or []),
+        "tool_results": _compact_tool_outputs_for_synthesis(state.get("tool_outputs") or {}),
+        "proposed_actions": [
+            {"id": p.get("id"), "action_type": p.get("action_type"), "summary": p.get("summary")}
+            for p in (state.get("proposed_actions") or [])[:4]
+        ],
+        "executed_actions": [
+            {"action_type": e.get("action_type"), "status": e.get("status")}
+            for e in (state.get("executed_actions") or [])[:4]
+        ],
+        "artifacts": [
+            {"format": a.get("format"), "file_url": a.get("file_url")}
+            for a in (state.get("artifacts") or [])[:3]
+        ],
+        "memory_saved": list(state.get("memory_saved") or [])[:4],
+        "rag_citations": _relevant_rag_for_prompt(state.get("query", ""), list(state.get("rag_citations") or [])),
+    }
+    return [
+        {"role": "system", "content": _AGENT_SYSTEM_PROMPT},
+        {"role": "user", "content": json.dumps(synthesis_payload, ensure_ascii=False, default=str)},
+    ]
+
+
+async def _call_llm_final_synthesis(
+    candidates: list[dict[str, Any]],
+    state: AgentGraphState,
+) -> tuple[Optional[dict[str, Any]], str, str, int, int, int]:
+    """Ejecuta una llamada final al LLM sin `tools` ni mensajes `tool` para redactar respuesta natural."""
+    if not candidates:
+        return None, str(state.get("provider") or "deterministic"), str(state.get("model_name") or "deterministic"), 0, 0, 0
+
+    synth_messages = _build_synthesis_messages(state)
+    prompt_chars = sum(len(str(m.get("content", ""))) for m in synth_messages)
+
+    for cand in candidates:
+        url = f"{str(cand['base_url']).rstrip('/')}/chat/completions"
+        headers = {
+            "Authorization": f"Bearer {cand['api_key']}",
+            "Content-Type": "application/json",
+            **cand.get("extra_headers", {}),
+        }
+        body: dict[str, Any] = {
+            "model": cand["model"],
+            "temperature": 0.1,
+            "max_tokens": settings.AGENT_LLM_MAX_OUTPUT_TOKENS,
+            "messages": synth_messages,
+        }
+        try:
+            async with httpx.AsyncClient(timeout=settings.LLM_TIMEOUT_SECONDS) as client:
+                resp = await client.post(url, json=body, headers=headers)
+            if resp.status_code == 200:
+                payload = resp.json()
+                msg = ((payload.get("choices") or [{}])[0]).get("message") or {}
+                usage = payload.get("usage") or {}
+                raw_txt = str(msg.get("content") or "")
+                if raw_txt.strip():
+                    pt, ct, tot = _extract_usage_tokens(
+                        usage, prompt_chars=prompt_chars, completion_chars=len(raw_txt)
+                    )
+                    parsed = _parse_json_or_wrap(raw_txt, state)
+                    return parsed, cand["name"], str(cand["model"]), pt, ct, tot
+                logger.warning("Síntesis LLM devolvió respuesta vacía; probando siguiente", provider=cand["name"])
+            else:
+                logger.warning(
+                    "Síntesis LLM respondió código inesperado; probando siguiente",
+                    provider=cand["name"],
+                    status_code=resp.status_code,
+                )
+        except Exception as exc:
+            logger.warning(
+                "Error en llamada de síntesis LLM; probando siguiente",
+                provider=cand["name"],
+                error_type=type(exc).__name__,
+            )
+
+    return None, str(state.get("provider") or "deterministic_fallback"), str(state.get("model_name") or "deterministic_fallback"), 0, 0, 0
 
 
 def _resolve_llm_candidates(provider_cfg: str) -> list[dict[str, Any]]:
@@ -1056,17 +1506,40 @@ async def _node_agent_decide(state: AgentGraphState, config: RunnableConfig) -> 
     provider_used = state.get("provider") or "deterministic"
     model_used = state.get("model_name") or provider_used
     tokens = int(state.get("estimated_tokens", 0))
+    prompt_tokens = int(state.get("prompt_tokens", 0))
+    completion_tokens = int(state.get("completion_tokens", 0))
     budget_exceeded = bool(state.get("token_budget_exceeded", False))
+    has_tool_evidence = bool(state.get("tools_called"))
+    synth_done = bool(state.get("synthesis_attempted", False))
+    budget = int(settings.AGENT_MAX_TOKENS_PER_RUN)
+    synth_reserve = min(int(settings.AGENT_LLM_MAX_OUTPUT_TOKENS), max(256, budget // 5))
     cb_tripped = bool(
         state.get("circuit_breaker_tripped")
         or int(state.get("consecutive_tool_errors", 0)) >= settings.AGENT_CIRCUIT_BREAKER_THRESHOLD
     )
 
-    if tokens >= settings.AGENT_MAX_TOKENS_PER_RUN:
+    if tokens >= budget or (has_tool_evidence and tokens >= max(1, budget - synth_reserve)):
         budget_exceeded = True
-        st_budget = dict(state)
-        st_budget["token_budget_exceeded"] = True
-        candidate = _build_deterministic_summary(st_budget)  # type: ignore[arg-type]
+        if candidates and has_tool_evidence and not synth_done:
+            s_cand, s_prov, s_model, pt, ct, tot = await _call_llm_final_synthesis(candidates, state)
+            synth_done = True
+            if tot > 0:
+                prompt_tokens += pt
+                completion_tokens += ct
+                tokens += tot
+            if s_cand is not None:
+                candidate = s_cand
+                provider_used = s_prov
+                model_used = s_model
+
+        if candidate is None:
+            st_budget = dict(state)
+            st_budget["token_budget_exceeded"] = True
+            candidate = _build_deterministic_summary(st_budget)  # type: ignore[arg-type]
+            synth_out_label = "budget_cap -> consolidación segura"
+        else:
+            synth_out_label = "budget_cap -> síntesis LLM sin tools"
+
         ms = _elapsed_ms(t0)
         lat = _accumulate_latency(state.get("node_latencies_ms"), "agent_decide", ms)
         spans = _append_span(
@@ -1074,9 +1547,9 @@ async def _node_agent_decide(state: AgentGraphState, config: RunnableConfig) -> 
             span=f"agent_decide_{iteration}",
             status="budget_cap",
             duration_ms=ms,
-            detail=f"Tope de tokens alcanzado ({tokens}/{settings.AGENT_MAX_TOKENS_PER_RUN})",
-            input_summary=f"tokens={tokens}",
-            output_summary="budget_cap -> consolidación segura",
+            detail=f"budget_capped=true ({tokens}/{budget})",
+            input_summary=f"iter={iteration}, tools={len(state.get('tools_called') or [])}, tokens={tokens}",
+            output_summary=synth_out_label,
         )
         return {
             "llm_messages": llm_messages,
@@ -1086,8 +1559,11 @@ async def _node_agent_decide(state: AgentGraphState, config: RunnableConfig) -> 
             "provider": provider_used,
             "model_name": model_used,
             "estimated_tokens": tokens,
+            "prompt_tokens": prompt_tokens,
+            "completion_tokens": completion_tokens,
             "estimated_cost_usd": estimate_cost_usd(provider_used, model_used, tokens),
             "token_budget_exceeded": True,
+            "synthesis_attempted": synth_done,
             "node_latencies_ms": lat,
             "spans": spans,
         }
@@ -1115,14 +1591,35 @@ async def _node_agent_decide(state: AgentGraphState, config: RunnableConfig) -> 
             "provider": provider_used,
             "model_name": model_used,
             "estimated_tokens": tokens,
+            "prompt_tokens": prompt_tokens,
+            "completion_tokens": completion_tokens,
             "estimated_cost_usd": estimate_cost_usd(provider_used, model_used, tokens),
             "circuit_breaker_tripped": True,
+            "synthesis_attempted": synth_done,
             "node_latencies_ms": lat,
             "spans": spans,
         }
 
     llm_succeeded = False
-    if candidates:
+    if candidates and iteration >= MAX_TOOL_ITERATIONS:
+        if not synth_done:
+            s_cand, s_prov, s_model, pt, ct, tot = await _call_llm_final_synthesis(candidates, state)
+            synth_done = True
+            if tot > 0:
+                prompt_tokens += pt
+                completion_tokens += ct
+                tokens += tot
+            if s_cand is not None:
+                candidate = s_cand
+                provider_used = s_prov
+                model_used = s_model
+                llm_succeeded = True
+        if not llm_succeeded:
+            provider_used = "deterministic_fallback"
+            model_used = "deterministic_fallback"
+            candidate = _build_deterministic_summary(state)
+    elif candidates:
+        prompt_chars = sum(len(str(m.get("content", ""))) for m in llm_messages)
         for cand in candidates:
             url = f"{str(cand['base_url']).rstrip('/')}/chat/completions"
             headers = {
@@ -1136,10 +1633,9 @@ async def _node_agent_decide(state: AgentGraphState, config: RunnableConfig) -> 
                 "temperature": 0.1,
                 "max_tokens": settings.AGENT_LLM_MAX_OUTPUT_TOKENS,
                 "messages": llm_messages,
+                "tools": OPENAI_TOOL_DEFINITIONS,
+                "tool_choice": "auto",
             }
-            if iteration < MAX_TOOL_ITERATIONS:
-                body["tools"] = OPENAI_TOOL_DEFINITIONS
-                body["tool_choice"] = "auto"
 
             try:
                 async with httpx.AsyncClient(timeout=settings.LLM_TIMEOUT_SECONDS) as client:
@@ -1150,8 +1646,13 @@ async def _node_agent_decide(state: AgentGraphState, config: RunnableConfig) -> 
                     usage = payload.get("usage") or {}
                     tool_calls = msg.get("tool_calls") or []
                     raw_txt = str(msg.get("content") or "")
-                    if tool_calls and iteration < MAX_TOOL_ITERATIONS:
-                        tokens += int(usage.get("total_tokens") or 80)
+                    pt, ct, tot = _extract_usage_tokens(
+                        usage, prompt_chars=prompt_chars, completion_chars=len(raw_txt)
+                    )
+                    if tool_calls:
+                        prompt_tokens += pt
+                        completion_tokens += ct
+                        tokens += tot
                         llm_messages.append(
                             {
                                 "role": "assistant",
@@ -1178,7 +1679,9 @@ async def _node_agent_decide(state: AgentGraphState, config: RunnableConfig) -> 
                         llm_succeeded = True
                         break
                     if raw_txt.strip():
-                        tokens += int(usage.get("total_tokens") or 80)
+                        prompt_tokens += pt
+                        completion_tokens += ct
+                        tokens += tot
                         candidate = _parse_json_or_wrap(raw_txt, state)
                         provider_used = cand["name"]
                         model_used = str(cand["model"])
@@ -1209,15 +1712,32 @@ async def _node_agent_decide(state: AgentGraphState, config: RunnableConfig) -> 
         model_used = "deterministic"
         pending_calls, candidate = _deterministic_plan_step(state)
 
-    if candidate is not None:
-        tokens = tokens or max(50, (len(state.get("query", "")) + len(str(candidate.get("summary", "")))) // 4)
-    if tokens >= settings.AGENT_MAX_TOKENS_PER_RUN:
+    if candidate is not None and tokens == 0:
+        pt_fb = max(30, len(state.get("query", "")) // 4)
+        ct_fb = max(20, len(str(candidate.get("summary", ""))) // 4)
+        prompt_tokens = pt_fb
+        completion_tokens = ct_fb
+        tokens = pt_fb + ct_fb
+
+    if tokens >= budget:
         budget_exceeded = True
         pending_calls = []
         if candidate is None:
-            st_b = dict(state)
-            st_b["token_budget_exceeded"] = True
-            candidate = _build_deterministic_summary(st_b)  # type: ignore[arg-type]
+            if candidates and has_tool_evidence and not synth_done:
+                s_cand, s_prov, s_model, pt, ct, tot = await _call_llm_final_synthesis(candidates, state)
+                synth_done = True
+                if tot > 0:
+                    prompt_tokens += pt
+                    completion_tokens += ct
+                    tokens += tot
+                if s_cand is not None:
+                    candidate = s_cand
+                    provider_used = s_prov
+                    model_used = s_model
+            if candidate is None:
+                st_b = dict(state)
+                st_b["token_budget_exceeded"] = True
+                candidate = _build_deterministic_summary(st_b)  # type: ignore[arg-type]
 
     cost_usd = estimate_cost_usd(provider_used, model_used, tokens)
     ms = _elapsed_ms(t0)
@@ -1225,7 +1745,11 @@ async def _node_agent_decide(state: AgentGraphState, config: RunnableConfig) -> 
     detail = (
         f"iter={iteration} -> tools:{[c['name'] for c in pending_calls]}"
         if pending_calls
-        else f"iter={iteration} -> consolidar respuesta ({provider_used}/{model_used})"
+        else (
+            f"budget_capped=true ({tokens}/{budget}) -> {provider_used}/{model_used}"
+            if budget_exceeded
+            else f"iter={iteration} -> consolidar respuesta ({provider_used}/{model_used})"
+        )
     )
     spans = _append_span(
         state.get("spans"),
@@ -1244,8 +1768,11 @@ async def _node_agent_decide(state: AgentGraphState, config: RunnableConfig) -> 
         "provider": provider_used,
         "model_name": model_used,
         "estimated_tokens": tokens,
+        "prompt_tokens": prompt_tokens,
+        "completion_tokens": completion_tokens,
         "estimated_cost_usd": cost_usd,
         "token_budget_exceeded": budget_exceeded,
+        "synthesis_attempted": synth_done,
         "node_latencies_ms": lat,
         "spans": spans,
     }
@@ -1368,7 +1895,7 @@ async def _node_execute_tools(state: AgentGraphState, config: RunnableConfig) ->
         elif res.get("ok"):
             span_detail = "ok"
         else:
-            span_detail = str(res.get("error") or res.get("reason") or "")[:80]
+            span_detail = _truncate_clean(str(res.get("error") or res.get("reason") or ""), 80)
 
         spans = _append_span(
             spans,
@@ -1376,7 +1903,7 @@ async def _node_execute_tools(state: AgentGraphState, config: RunnableConfig) ->
             status="ok" if res.get("ok") else ("blocked" if res.get("blocked_by_kill_switch") else "denied"),
             duration_ms=tool_ms,
             detail=span_detail,
-            input_summary=json.dumps(args, ensure_ascii=False, default=str)[:160],
+            input_summary=_truncate_clean(json.dumps(args, ensure_ascii=False, default=str), 160),
             output_summary=span_detail,
         )
 
@@ -1452,7 +1979,12 @@ async def _node_guardrail_out(state: AgentGraphState, config: RunnableConfig) ->
     ms = _elapsed_ms(t0)
     lat = _accumulate_latency(state.get("node_latencies_ms"), "guardrail_out", ms)
     retries = int(state.get("guardrail_retries", 0))
-    will_retry = (not res.passed) and res.retryable and (retries < MAX_GUARDRAIL_RETRIES)
+    will_retry = (
+        (not res.passed)
+        and res.retryable
+        and (retries < MAX_GUARDRAIL_RETRIES)
+        and (not state.get("token_budget_exceeded"))
+    )
 
     if res.passed:
         if state.get("circuit_breaker_tripped"):
@@ -1521,7 +2053,7 @@ async def _node_persist_and_trace(state: AgentGraphState, config: RunnableConfig
                 user_id=state["user_id"],
                 username=state["username"],
                 role=state["user_role"],
-                title=state["query"][:120],
+                title=_truncate_clean(state["query"], 120),
             )
             db.add(sess)
             await db.flush()
@@ -1720,6 +2252,9 @@ class AgentGraphService:
             "consecutive_tool_errors": 0,
             "circuit_breaker_tripped": False,
             "token_budget_exceeded": False,
+            "prompt_tokens": 0,
+            "completion_tokens": 0,
+            "synthesis_attempted": False,
             "proposed_actions": [],
             "executed_actions": [],
             "artifacts": [],
@@ -1779,6 +2314,9 @@ class AgentGraphService:
                 "spans": final_state.get("spans") or [],
                 "total_latency_ms": final_state.get("total_latency_ms") or 0.0,
                 "estimated_tokens": final_state.get("estimated_tokens") or 0,
+                "prompt_tokens": int(final_state.get("prompt_tokens") or 0),
+                "completion_tokens": int(final_state.get("completion_tokens") or 0),
+                "budget_capped": bool(final_state.get("token_budget_exceeded", False)),
                 "estimated_cost_usd": round(float(final_state.get("estimated_cost_usd") or 0.0), 6),
             },
             "ui_effects": _compute_ui_effects(final_state),
@@ -1900,7 +2438,7 @@ def _compute_ui_effects(state: Mapping[str, Any]) -> dict[str, Any]:
                 "kind": "executed",
                 "action_type": atype,
                 "title": title_map.get(atype, f"Acción ejecutada: {atype}"),
-                "detail": detail[:180],
+                "detail": _truncate_clean(detail, 180),
                 "target_route": route_map.get(atype),
                 "coords": focus_coords if atype in {"create_temp_geofence", "trigger_simulation_scenario"} else None,
             }
@@ -1914,7 +2452,7 @@ def _compute_ui_effects(state: Mapping[str, Any]) -> dict[str, Any]:
                 "id": p.get("id"),
                 "action_type": atype,
                 "title": f"Pendiente HITL: {atype}",
-                "detail": str(p.get("summary") or "")[:180],
+                "detail": _truncate_clean(str(p.get("summary") or ""), 180),
                 "target_route": route_map.get(atype),
                 "coords": focus_coords if atype == "create_temp_geofence" else None,
             }

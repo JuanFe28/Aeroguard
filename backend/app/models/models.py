@@ -459,7 +459,7 @@ class AgentTrace(Base):
     node_latencies_ms    = Column(JSON, default=dict)
     spans_json           = Column(JSON, default=list)
     retries              = Column(Integer, nullable=False, default=0)
-    prompt_version       = Column(String(64), nullable=False, default="cuas-agent-v2.0")
+    prompt_version       = Column(String(64), nullable=False, default="cuas-agent-v2.1")
     model_name           = Column(String(128), nullable=True, default="deterministic")
     estimated_cost_usd   = Column(Float, nullable=False, default=0.0)
     feedback_vote        = Column(String(16), nullable=True)  # up | down
@@ -478,7 +478,7 @@ class AgentEvalRun(Base):
     __tablename__ = "agent_eval_runs"
 
     id                      = Column(UUID(as_uuid=False), primary_key=True, default=new_uuid)
-    prompt_version          = Column(String(64), nullable=False, default="cuas-agent-v2.0", index=True)
+    prompt_version          = Column(String(64), nullable=False, default="cuas-agent-v2.1", index=True)
     total                   = Column(Integer, nullable=False, default=0)
     passed                  = Column(Integer, nullable=False, default=0)
     failed                  = Column(Integer, nullable=False, default=0)

@@ -142,6 +142,31 @@ class LightweightEmbedder:
         return vec.tolist()
 
 
+def _truncate_clean(text: str, max_chars: int) -> str:
+    """Recorta texto en límite de oración o palabra completa sin partir palabras a la mitad."""
+    cleaned = re.sub(r"\s+", " ", str(text or "")).strip()
+    if max_chars <= 0 or len(cleaned) <= max_chars:
+        return cleaned if max_chars > 0 else ""
+    if max_chars <= 3:
+        return cleaned[:max_chars]
+
+    limit = max_chars - 3
+    window = cleaned[: limit + 1]
+    min_sentence = max(16, int(limit * 0.45))
+    sentence_cut = -1
+    for m in re.finditer(r"[.!?](?=\s|$)", window[:limit]):
+        if m.end() >= min_sentence:
+            sentence_cut = m.end()
+    if sentence_cut > 0:
+        return cleaned[:sentence_cut].rstrip()
+
+    cut = window.rfind(" ")
+    piece = (cleaned[:cut] if cut >= max(8, limit // 3) else cleaned[:limit]).rstrip(" ,;:-–—(")
+    if not piece:
+        piece = cleaned[:limit].rstrip()
+    return f"{piece}..."
+
+
 def _chunk_markdown(path: Path) -> list[dict[str, str]]:
     text = path.read_text(encoding="utf-8")
     sections = re.split(r"(?=^##\s+)", text, flags=re.MULTILINE)
@@ -375,7 +400,7 @@ class AgentRagService:
                     "doc_id": str(payload.get("doc_id", "")),
                     "source": str(payload.get("source", "")),
                     "section": str(payload.get("section", "")),
-                    "snippet": content[:320].replace("\n", " ").strip(),
+                    "snippet": _truncate_clean(content, 320),
                     "score": score,
                 }
             )

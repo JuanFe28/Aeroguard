@@ -31,7 +31,7 @@ async def _main(output_path: str | None) -> int:
     agent_rag_service.reset_client(":memory:")
     report = await run_agent_eval_suite(run_by="cli")
 
-    print(f"\n=== AeroGuard Agent LLMOps Eval Suite ({report.get('prompt_version', 'cuas-agent-v2.0')}) ===")
+    print(f"\n=== AeroGuard Agent LLMOps Eval Suite ({report.get('prompt_version', 'cuas-agent-v2.1')}) ===")
     for cat, stats in report["categories"].items():
         print(f"  - {cat:28s}: {stats['passed']}/{stats['total']} ({stats['score_pct']}%)")
 

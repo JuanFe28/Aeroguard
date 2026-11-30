@@ -10,12 +10,15 @@ import httpx
 import pytest
 from fastapi.testclient import TestClient
 from sqlalchemy import text
-from sqlalchemy.ext.asyncio import create_async_engine
+from sqlalchemy.ext.asyncio import async_sessionmaker, create_async_engine
 
+from app.core import database
 from app.core.config import settings
 from app.core.database import ensure_agent_schema_columns
 from app.core.security import create_access_token
-from app.services.agent_rag_service import agent_rag_service
+from app.main import app
+from app.services.agent_graph_service import _truncate_clean as _graph_truncate_clean
+from app.services.agent_rag_service import _truncate_clean as _rag_truncate_clean, agent_rag_service
 
 ADMIN_AUTH = {"Authorization": "Bearer " + create_access_token({"sub": "admin", "role": "admin"})}
 OPERATOR_AUTH = {"Authorization": "Bearer " + create_access_token({"sub": "operador", "role": "operator"})}
@@ -456,6 +459,7 @@ def test_versioning_cost_token_budget_feedback_spans_and_metrics(isolated_client
         )
 
     with (
+        patch.object(settings, "AGENT_MAX_TOKENS_PER_RUN", 4096),
         patch.object(settings, "LLM_PROVIDER", "deepseek"),
         patch.object(settings, "DEEPSEEK_API_KEY", "sk-test-cost"),
         patch.object(httpx.AsyncClient, "post", new=fake_post_cost),
@@ -473,6 +477,8 @@ def test_versioning_cost_token_budget_feedback_spans_and_metrics(isolated_client
     assert d["estimated_cost_usd"] > 0.0
     assert d["token_budget_exceeded"] is True
     assert d["status"] == "budget_cap"
+    assert d["telemetry_trace"]["budget_capped"] is True
+    assert "Presupuesto máximo de tokens" not in (d["output"].get("summary") or "")
 
     spans = d["telemetry_trace"]["spans"]
     assert len(spans) >= 4
@@ -618,3 +624,259 @@ def test_proactive_hooks_convert_kmh_to_ms(isolated_client: TestClient):
         assert captured_contexts[1]["speed_ms"] == 25.0
     finally:
         isolated_client.post("/api/v1/simulation/reset", headers=OPERATOR_AUTH)
+
+
+def test_two_turn_danger_and_yes_no_conversation_no_budget_cut_or_midword_truncation(tmp_path: Path):
+    # Verifica _truncate_clean sin cortes a mitad de palabra en ambos servicios
+    sample = (
+        "Evaluación táctica de corredor aéreo Lote 2 independiente de seguimiento continuo "
+        "y verificación operacional sobre perímetro sur sin anomalías."
+    )
+    t_graph = _graph_truncate_clean(sample, 54)
+    t_rag = _rag_truncate_clean(sample, 54)
+    assert t_graph.endswith("Lote 2...")
+    assert t_rag.endswith("Lote 2...")
+    assert "independi" not in t_graph
+    assert "independi" not in t_rag
+    assert len(t_graph) <= 54 and len(t_rag) <= 54
+
+    assert settings.AGENT_MAX_TOKENS_PER_RUN >= 24000
+    assert settings.AGENT_PROMPT_VERSION == "cuas-agent-v2.1"
+
+    db_file = tmp_path / "two_turn_danger.db"
+    eng = create_async_engine(f"sqlite+aiosqlite:///{db_file.as_posix()}")
+    sessions = async_sessionmaker(eng, expire_on_commit=False)
+
+    with (
+        patch.object(database, "engine", eng),
+        patch.object(database, "AsyncSessionLocal", sessions),
+        TestClient(app) as client,
+    ):
+        try:
+            client.post("/api/v1/simulation/bootstrap", headers=ADMIN_AUTH)
+            sensors = client.get("/api/v1/sensors", headers=OPERATOR_AUTH).json()
+            sid = sensors[0]["id"]
+
+            det = client.post(
+                "/api/v1/detections",
+                json={
+                    "sensor_id": sid,
+                    "latitude": 7.1254,
+                    "longitude": -73.1198,
+                    "altitude": 45.0,
+                    "speed": 18.0,
+                    "heading": 90.0,
+                    "threat_level": "low",
+                },
+                headers=OPERATOR_AUTH,
+            )
+            assert det.status_code == 201
+            det_id = det.json()["id"]
+
+            al = client.post(
+                "/api/v1/alerts",
+                json={
+                    "detection_id": det_id,
+                    "type": "restricted_zone",
+                    "severity": "low",
+                    "title": "Posible falso positivo aviar en perímetro sur",
+                    "message": "Patrón compatible con ave de paso.",
+                },
+                headers=OPERATOR_AUTH,
+            )
+            assert al.status_code == 201
+
+            # 1) Modo determinista / fallback en 2 turnos: "hay peligro?" y "pero si o no?"
+            r_det_1 = client.post(
+                "/api/v1/agent/query",
+                json={"query": "hay peligro?", "force_deterministic": True},
+                headers=OPERATOR_AUTH,
+            )
+            assert r_det_1.status_code == 200
+            d1 = r_det_1.json()["data"]
+            sess_id = d1["session_id"]
+            assert d1["status"] == "completed"
+            assert d1["token_budget_exceeded"] is False
+            assert "list_active_detections" in d1["tools_called"]
+            assert "list_open_alerts" in d1["tools_called"]
+            sum1 = d1["output"]["summary"]
+            assert "Presupuesto máximo de tokens" not in sum1
+            assert sum1.startswith("No hay peligro activo")
+            assert det_id[:8] in sum1
+            assert "falso positivo aviar" in sum1.lower()
+            assert "postgis" not in sum1.lower()
+            assert "random forest" not in sum1.lower()
+
+            r_det_2 = client.post(
+                "/api/v1/agent/query",
+                json={"query": "pero si o no?", "session_id": sess_id, "force_deterministic": True},
+                headers=OPERATOR_AUTH,
+            )
+            assert r_det_2.status_code == 200
+            d2 = r_det_2.json()["data"]
+            assert d2["status"] == "completed"
+            assert d2["token_budget_exceeded"] is False
+            assert "inspect_detection_full" in d2["tools_called"]
+            sum2 = d2["output"]["summary"]
+            assert "Presupuesto máximo de tokens" not in sum2
+            assert sum2.startswith("No hay peligro activo")
+            assert "postgis" not in sum2.lower()
+            assert "random forest" not in sum2.lower()
+
+            # 2) Modo Gemini simulado con uso realista de 24k budget (>4096 por schemas + RAG)
+            gemini_calls = {"n": 0}
+
+            async def fake_post_gemini_two_turns(self, url, json=None, headers=None, **kwargs):  # noqa: A002
+                req = httpx.Request("POST", url)
+                gemini_calls["n"] += 1
+                step_n = gemini_calls["n"]
+                if step_n == 1:
+                    body = {
+                        "choices": [
+                            {
+                                "message": {
+                                    "role": "assistant",
+                                    "content": "",
+                                    "tool_calls": [
+                                        {"id": "g1", "type": "function", "function": {"name": "list_active_detections", "arguments": '{"limit": 10}'}},
+                                        {"id": "g2", "type": "function", "function": {"name": "list_open_alerts", "arguments": '{"limit": 10}'}},
+                                    ],
+                                }
+                            }
+                        ],
+                        "usage": {"prompt_tokens": 4500, "completion_tokens": 55, "total_tokens": 4555},
+                    }
+                elif step_n == 2:
+                    out1 = {
+                        "summary": f"No hay peligro activo en este momento. Solo existe 1 detección de nivel bajo (DET-{det_id[:8]}) y 1 alerta por posible falso positivo aviar en el perímetro sur.",
+                        "recommended_action": "MONITOREAR",
+                        "priority": "NORMAL",
+                        "confidence_note": "Evaluado directamente sobre BD activa.",
+                        "citations": [],
+                    }
+                    body = {
+                        "choices": [{"message": {"role": "assistant", "content": pyjson.dumps(out1, ensure_ascii=False)}}],
+                        "usage": {"prompt_tokens": 4700, "completion_tokens": 60, "total_tokens": 4760},
+                    }
+                elif step_n == 3:
+                    body = {
+                        "choices": [
+                            {
+                                "message": {
+                                    "role": "assistant",
+                                    "content": "",
+                                    "tool_calls": [
+                                        {"id": "g3", "type": "function", "function": {"name": "inspect_detection_full", "arguments": "{}"}},
+                                    ],
+                                }
+                            }
+                        ],
+                        "usage": {"prompt_tokens": 5200, "completion_tokens": 45, "total_tokens": 5245},
+                    }
+                else:
+                    out2 = {
+                        "summary": f"No, no hay peligro activo. La detección DET-{det_id[:8]} es de riesgo bajo y la alerta abierta corresponde a un posible falso positivo aviar.",
+                        "recommended_action": "MONITOREAR",
+                        "priority": "NORMAL",
+                        "confidence_note": "Confirmado tras inspect_detection_full.",
+                        "citations": [],
+                    }
+                    body = {
+                        "choices": [{"message": {"role": "assistant", "content": pyjson.dumps(out2, ensure_ascii=False)}}],
+                        "usage": {"prompt_tokens": 5400, "completion_tokens": 50, "total_tokens": 5450},
+                    }
+                return httpx.Response(200, json=body, request=req)
+
+            with (
+                patch.object(settings, "LLM_PROVIDER", "gemini"),
+                patch.object(settings, "GEMINI_API_KEY", "gm-test-two-turns"),
+                patch.object(httpx.AsyncClient, "post", new=fake_post_gemini_two_turns),
+            ):
+                g1 = client.post(
+                    "/api/v1/agent/query",
+                    json={"query": "hay peligro?"},
+                    headers=OPERATOR_AUTH,
+                )
+                assert g1.status_code == 200
+                gd1 = g1.json()["data"]
+                g_sess = gd1["session_id"]
+
+                g2 = client.post(
+                    "/api/v1/agent/query",
+                    json={"query": "pero si o no?", "session_id": g_sess},
+                    headers=OPERATOR_AUTH,
+                )
+                assert g2.status_code == 200
+                gd2 = g2.json()["data"]
+
+            assert gd1["status"] == "completed"
+            assert gd1["provider"] == "gemini"
+            assert gd1["token_budget_exceeded"] is False
+            assert gd1["telemetry_trace"]["budget_capped"] is False
+            assert gd1["telemetry_trace"]["prompt_tokens"] == 9200
+            assert gd1["telemetry_trace"]["completion_tokens"] == 115
+            assert "Presupuesto máximo de tokens" not in gd1["output"]["summary"]
+            assert "No hay peligro activo" in gd1["output"]["summary"]
+
+            assert gd2["status"] == "completed"
+            assert gd2["provider"] == "gemini"
+            assert gd2["token_budget_exceeded"] is False
+            assert gd2["telemetry_trace"]["budget_capped"] is False
+            assert "Presupuesto máximo de tokens" not in gd2["output"]["summary"]
+            assert gd2["output"]["summary"].startswith("No, no hay peligro activo")
+            assert gemini_calls["n"] == 4
+        finally:
+            client.portal.call(eng.dispose)
+
+
+def test_budget_cap_low_limit_runs_toolless_final_synthesis(isolated_client: TestClient):
+    captured_bodies: list[dict] = []
+
+    async def fake_post_budget_synthesis(self, url, json=None, headers=None, **kwargs):  # noqa: A002
+        captured_bodies.append(dict(json or {}))
+        req = httpx.Request("POST", url)
+        if len(captured_bodies) == 1:
+            tc = {"id": "b1", "type": "function", "function": {"name": "list_active_detections", "arguments": '{"limit": 5}'}}
+            body = {
+                "choices": [{"message": {"role": "assistant", "content": "", "tool_calls": [tc]}}],
+                "usage": {"prompt_tokens": 5500, "completion_tokens": 50, "total_tokens": 5550},
+            }
+        else:
+            synth = {
+                "summary": "No hay drones hostiles activos en la base de datos tras revisar el estado operativo.",
+                "recommended_action": "MONITOREAR",
+                "priority": "NORMAL",
+                "confidence_note": "Síntesis final natural ejecutada sin herramientas dentro de la reserva.",
+                "citations": [],
+            }
+            body = {
+                "choices": [{"message": {"role": "assistant", "content": pyjson.dumps(synth, ensure_ascii=False)}}],
+                "usage": {"prompt_tokens": 410, "completion_tokens": 40, "total_tokens": 450},
+            }
+        return httpx.Response(200, json=body, request=req)
+
+    with (
+        patch.object(settings, "AGENT_MAX_TOKENS_PER_RUN", 6000),
+        patch.object(settings, "LLM_PROVIDER", "gemini"),
+        patch.object(settings, "GEMINI_API_KEY", "gm-test-synth"),
+        patch.object(httpx.AsyncClient, "post", new=fake_post_budget_synthesis),
+    ):
+        res = isolated_client.post(
+            "/api/v1/agent/query",
+            json={"query": "¿Hay drones peligrosos activos en este momento?"},
+            headers=OPERATOR_AUTH,
+        )
+
+    assert res.status_code == 200
+    d = res.json()["data"]
+    assert len(captured_bodies) == 2
+    assert "tools" in captured_bodies[0]
+    assert "tools" not in captured_bodies[1]
+    assert "tool_choice" not in captured_bodies[1]
+    assert all(m.get("role") != "tool" for m in captured_bodies[1]["messages"])
+    assert d["token_budget_exceeded"] is True
+    assert d["status"] == "budget_cap"
+    assert d["telemetry_trace"]["budget_capped"] is True
+    assert any(s.get("status") == "budget_cap" for s in d["telemetry_trace"]["spans"])
+    assert "No hay drones hostiles activos" in d["output"]["summary"]
+    assert "Presupuesto máximo de tokens" not in d["output"]["summary"]
