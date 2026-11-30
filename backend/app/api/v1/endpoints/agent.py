@@ -39,6 +39,13 @@ from app.services.agent_memory_service import (
 )
 from app.services.agent_rag_service import agent_rag_service
 from app.services.mcp_server import handle_mcp_jsonrpc
+from app.services.sentinel_agent_service import (
+    evaluate_and_route,
+    get_team_overview,
+    list_sentinel_events,
+    run_team_demo_flow,
+    set_sentinel_auto_mode,
+)
 
 router = APIRouter(route_class=StrictJsonRoute)
 
@@ -129,6 +136,27 @@ class AgentTraceFeedbackSchema(BaseModel):
 
     vote: Literal["up", "down"]
     note: Optional[str] = Field(default=None, max_length=500)
+
+
+class SentinelEvaluateSchema(BaseModel):
+    model_config = ConfigDict(allow_inf_nan=False)
+
+    detection_id: Optional[UUIDText] = None
+    telemetry: Optional[AgentTelemetryContext] = None
+    zone: Optional[AgentZoneContext] = None
+    trigger_handoff: bool = True
+
+
+class SentinelAutoModeSchema(BaseModel):
+    model_config = ConfigDict(allow_inf_nan=False)
+
+    enabled: bool
+
+
+class TeamDemoFlowSchema(BaseModel):
+    model_config = ConfigDict(allow_inf_nan=False)
+
+    scenario: Literal["noise_bird", "critical_handoff"] = "critical_handoff"
 
 
 @router.post("/query", summary="Consultar al agente IA LangGraph con RAG, herramientas y guardrails")
@@ -521,3 +549,83 @@ async def mcp_rpc_endpoint(
         username=current_user.username,
         user_id=str(getattr(current_user, "id", current_user.username)),
     )
+
+
+@router.get("/team/overview", summary="Estado unificado del equipo de 2 agentes conectados (Centinela + Comandante)")
+async def get_agent_team_overview(
+    db: AsyncSession = Depends(get_db),
+    current_user=Depends(require_permission("alerts:read")),
+):
+    return {"status": "success", "data": await get_team_overview(db)}
+
+
+@router.get("/sentinel/events", summary="Listar evaluaciones recientes del Agente 1 (Centinela) y handoffs")
+async def get_sentinel_events(
+    limit: int = Query(20, ge=1, le=100),
+    db: AsyncSession = Depends(get_db),
+    current_user=Depends(require_permission("alerts:read")),
+):
+    return {"status": "success", "data": await list_sentinel_events(db, limit=limit)}
+
+
+@router.post("/sentinel/evaluate", summary="Evaluar detección o telemetría directamente con Agente 1 (Centinela)")
+async def evaluate_with_sentinel(
+    body: SentinelEvaluateSchema,
+    db: AsyncSession = Depends(get_db),
+    current_user=Depends(require_permission("alerts:read")),
+):
+    if body.detection_id is None and body.telemetry is None:
+        raise HTTPException(
+            status_code=422,
+            detail="Debes proporcionar detection_id o telemetry para evaluar con el Agente 1.",
+        )
+    det_id = valid_uuid(body.detection_id) if body.detection_id else None
+    role_val = current_user.role.value if hasattr(current_user.role, "value") else str(current_user.role)
+    try:
+        res = await evaluate_and_route(
+            db,
+            telemetry=body.telemetry.model_dump() if body.telemetry else None,
+            zone=body.zone.model_dump() if body.zone else None,
+            trigger_source="manual_eval",
+            actor_username=current_user.username,
+            actor_user_id=str(getattr(current_user, "id", current_user.username)),
+            actor_role=role_val,
+            detection_id=det_id,
+            allow_handoff=body.trigger_handoff,
+            use_background_proactive=False,
+        )
+    except ValueError as exc:
+        raise HTTPException(status_code=404, detail=str(exc))
+    return {"status": "success", "data": res}
+
+
+@router.put("/sentinel/auto-mode", summary="Activar o pausar el triaje automático del Agente 1 (Centinela)")
+async def update_sentinel_auto_mode(
+    body: SentinelAutoModeSchema,
+    db: AsyncSession = Depends(get_db),
+    current_user=Depends(require_permission("alerts:write")),
+):
+    data = await set_sentinel_auto_mode(
+        db,
+        enabled=body.enabled,
+        actor_username=current_user.username,
+        actor_user_id=str(getattr(current_user, "id", "")),
+    )
+    return {"status": "success", "data": data}
+
+
+@router.post("/team/demo-flow", summary="Ejecutar demo de flujo solo Agente 1 (ave) o conexión completa Agente 1 -> Agente 2")
+async def run_agent_team_demo(
+    body: TeamDemoFlowSchema,
+    db: AsyncSession = Depends(get_db),
+    current_user=Depends(require_permission("alerts:write")),
+):
+    role_val = current_user.role.value if hasattr(current_user.role, "value") else str(current_user.role)
+    data = await run_team_demo_flow(
+        db,
+        scenario=body.scenario,
+        actor_username=current_user.username,
+        actor_user_id=str(getattr(current_user, "id", current_user.username)),
+        actor_role=role_val,
+    )
+    return {"status": "success", "data": data}

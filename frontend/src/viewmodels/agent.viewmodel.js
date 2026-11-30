@@ -32,6 +32,10 @@ export class AgentWorkspaceViewModel {
       evalReport: null,
       evalHistory: [],
       mcpTools: [],
+      teamOverview: null,
+      sentinelEvents: [],
+      lastSentinelResult: null,
+      workspaceView: 'commander',
       simulationStatus: null,
       zones: [],
       sensors: [],
@@ -83,6 +87,8 @@ export class AgentWorkspaceViewModel {
       typeof AgentService !== 'undefined' ? AgentService.getEvalHistory?.(10) : null,
       typeof AgentService !== 'undefined' ? AgentService.listSessions?.(20) : null,
       typeof AgentService !== 'undefined' ? AgentService.mcpListTools?.() : null,
+      typeof AgentService !== 'undefined' ? AgentService.getTeamOverview?.() : null,
+      typeof AgentService !== 'undefined' ? AgentService.getSentinelEvents?.(20) : null,
       typeof SimulationService !== 'undefined' ? SimulationService.getStatus?.() : null,
       typeof ZoneService !== 'undefined' ? ZoneService.list?.() : null,
       typeof SensorService !== 'undefined' ? SensorService.list?.() : null,
@@ -91,7 +97,7 @@ export class AgentWorkspaceViewModel {
     ];
 
     const [
-      opsRes, autoRes, ksRes, actRes, memRes, evalRes, histRes, sessRes, mcpRes, simRes, zoneRes, senRes, detRes, alRes,
+      opsRes, autoRes, ksRes, actRes, memRes, evalRes, histRes, sessRes, mcpRes, teamRes, senEvRes, simRes, zoneRes, senRes, detRes, alRes,
     ] = await Promise.allSettled(tasks);
 
     if (opsRes?.status === 'fulfilled' && opsRes.value?.data) {
@@ -126,6 +132,12 @@ export class AgentWorkspaceViewModel {
     }
     if (mcpRes?.status === 'fulfilled' && Array.isArray(mcpRes.value?.result?.tools)) {
       this.state.mcpTools = mcpRes.value.result.tools;
+    }
+    if (teamRes?.status === 'fulfilled' && teamRes.value?.data) {
+      this.state.teamOverview = teamRes.value.data;
+    }
+    if (senEvRes?.status === 'fulfilled' && Array.isArray(senEvRes.value?.data)) {
+      this.state.sentinelEvents = senEvRes.value.data;
     }
     if (simRes?.status === 'fulfilled' && simRes.value?.data) {
       this.state.simulationStatus = simRes.value.data;
@@ -562,6 +574,204 @@ export class AgentWorkspaceViewModel {
         if (btn) { btn.disabled = false; btn.textContent = 'Ejecutar Eval 28 casos'; }
       }
     });
+
+    const wsBtns = typeof document.querySelectorAll === 'function'
+      ? document.querySelectorAll('[data-workspace-view]')
+      : [];
+    wsBtns.forEach?.((btn) => {
+      btn.addEventListener?.('click', () => {
+        const viewName = btn.getAttribute?.('data-workspace-view');
+        if (viewName) this.switchWorkspaceView(viewName);
+      });
+    });
+
+    document.getElementById('btn-open-agent-sentinel')?.addEventListener?.('click', () => {
+      this.switchWorkspaceView('sentinel');
+    });
+    document.getElementById('btn-open-agent-commander')?.addEventListener?.('click', () => {
+      this.switchWorkspaceView('commander');
+    });
+
+    const canControlSentinel = typeof AuthService === 'undefined'
+      ? false
+      : Boolean(AuthService.hasAnyRole?.('admin', 'operator') || AuthService.hasRole?.('admin') || AuthService.hasRole?.('operator'));
+    const senAutoBtn = document.getElementById('btn-sentinel-auto-toggle');
+    if (senAutoBtn) {
+      if (!canControlSentinel) {
+        senAutoBtn.disabled = true;
+        senAutoBtn.title = 'Solo Administrador u Operador puede pausar el Agente 1';
+      }
+      senAutoBtn.addEventListener?.('click', () => this.toggleSentinelAutoMode());
+    }
+
+    const birdDemoBtn = document.getElementById('btn-demo-sentinel-bird');
+    if (birdDemoBtn) {
+      if (!canControlSentinel) birdDemoBtn.disabled = true;
+      birdDemoBtn.addEventListener?.('click', () => this.runTeamDemo('noise_bird'));
+    }
+    const handoffDemoBtn = document.getElementById('btn-demo-team-handoff');
+    if (handoffDemoBtn) {
+      if (!canControlSentinel) handoffDemoBtn.disabled = true;
+      handoffDemoBtn.addEventListener?.('click', () => this.runTeamDemo('critical_handoff'));
+    }
+
+    const presetBtns = typeof document.querySelectorAll === 'function'
+      ? document.querySelectorAll('[data-sentinel-preset]')
+      : [];
+    presetBtns.forEach?.((btn) => {
+      btn.addEventListener?.('click', () => {
+        const pk = btn.getAttribute?.('data-sentinel-preset');
+        if (pk) this.applySentinelPreset(pk);
+      });
+    });
+
+    document.getElementById('btn-sentinel-evaluate')?.addEventListener?.('click', () => this.evaluateWithSentinel());
+  }
+
+  applyRouteQuery(query = {}) {
+    const tab = String(query?.tab || '').trim().toLowerCase();
+    if (['commander', 'sentinel', 'handoffs'].includes(tab)) {
+      this.switchWorkspaceView(tab);
+    } else {
+      this.switchWorkspaceView('commander');
+    }
+  }
+
+  switchWorkspaceView(viewName) {
+    const valid = ['commander', 'sentinel', 'handoffs'].includes(viewName) ? viewName : 'commander';
+    this.state.workspaceView = valid;
+    ['commander', 'sentinel', 'handoffs'].forEach((v) => {
+      const pane = document.getElementById(`agent-view-${v}`);
+      if (pane) pane.hidden = v !== valid;
+      const tabBtn = document.getElementById(`tab-btn-workspace-${v}`);
+      if (tabBtn) tabBtn.classList?.toggle('active', v === valid);
+    });
+    const sentinelCard = document.getElementById('agent-team-card-sentinel');
+    const commanderCard = document.getElementById('agent-team-card-commander');
+    if (sentinelCard) sentinelCard.classList?.toggle('active-agent', valid === 'sentinel');
+    if (commanderCard) commanderCard.classList?.toggle('active-agent', valid === 'commander');
+    if (valid === 'commander' && this._map && typeof this._map.invalidateSize === 'function') {
+      setTimeout(() => this._map?.invalidateSize?.(), 50);
+    }
+  }
+
+  applySentinelPreset(presetKey) {
+    const presets = {
+      bird: { drone_id: 'BIO-AVE-01', altitude: '42', speed: '5', distance: '320', cls: 'bird_false_pos', pattern: 'Erratico', conf: '0.45' },
+      normal: { drone_id: 'UTM-2026-02', altitude: '85', speed: '9', distance: '280', cls: 'quadcopter', pattern: 'Patrullaje', conf: '0.88' },
+      critical: { drone_id: 'UAV-INTRUSO-99', altitude: '175', speed: '26', distance: '45', cls: 'diy_custom', pattern: 'Directo', conf: '0.94' },
+    };
+    const p = presets[presetKey];
+    if (!p) return;
+    const setVal = (id, val) => { const el = document.getElementById(id); if (el) el.value = val; };
+    setVal('sentinel-detection-select', '');
+    setVal('sentinel-drone-id', p.drone_id);
+    setVal('sentinel-altitude', p.altitude);
+    setVal('sentinel-speed', p.speed);
+    setVal('sentinel-distance', p.distance);
+    setVal('sentinel-class', p.cls);
+    setVal('sentinel-pattern', p.pattern);
+    setVal('sentinel-confidence', p.conf);
+  }
+
+  async toggleSentinelAutoMode() {
+    if (typeof AgentService === 'undefined' || typeof AgentService.setSentinelAutoMode !== 'function') return;
+    const current = this.state.teamOverview?.agent_1_sentinel?.auto_mode !== false;
+    const next = !current;
+    const btn = document.getElementById('btn-sentinel-auto-toggle');
+    if (btn) btn.disabled = true;
+    try {
+      const res = await AgentService.setSentinelAutoMode(next);
+      if (this.state.teamOverview?.agent_1_sentinel) {
+        this.state.teamOverview.agent_1_sentinel.auto_mode = Boolean(res?.data?.enabled ?? next);
+      }
+      await this.loadAll();
+      this.renderTeamHeader();
+      Toast?.[next ? 'success' : 'warn']?.(
+        next ? '🛡️ Agente 1 (Centinela) en modo automático activo.' : '⏸️ Agente 1 (Centinela) pausado en modo automático.'
+      );
+    } catch (err) {
+      Toast?.error?.(err?.message || 'Permiso insuficiente para cambiar el modo del Agente 1.');
+    } finally {
+      if (btn) btn.disabled = false;
+    }
+  }
+
+  async evaluateWithSentinel() {
+    if (typeof AgentService === 'undefined' || typeof AgentService.evaluateSentinel !== 'function') return;
+    const btn = document.getElementById('btn-sentinel-evaluate');
+    if (btn) { btn.disabled = true; btn.textContent = 'Evaluando...'; }
+    try {
+      const detId = String(document.getElementById('sentinel-detection-select')?.value || '').trim();
+      const triggerHandoff = document.getElementById('sentinel-trigger-handoff')?.checked !== false;
+      const payload = detId
+        ? { detection_id: detId, trigger_handoff: triggerHandoff }
+        : {
+          telemetry: {
+            drone_id: String(document.getElementById('sentinel-drone-id')?.value || 'UAV-SENTINEL-01').trim(),
+            altitude_m: Number(document.getElementById('sentinel-altitude')?.value ?? 42),
+            speed_ms: Number(document.getElementById('sentinel-speed')?.value ?? 5),
+            distance_to_zone_m: Number(document.getElementById('sentinel-distance')?.value ?? 320),
+            ai_confidence: Number(document.getElementById('sentinel-confidence')?.value ?? 0.45),
+            drone_class: document.getElementById('sentinel-class')?.value || 'bird_false_pos',
+            flight_pattern: document.getElementById('sentinel-pattern')?.value || 'Erratico',
+          },
+          trigger_handoff: triggerHandoff,
+        };
+      const res = await AgentService.evaluateSentinel(payload);
+      if (res?.data) {
+        this.state.lastSentinelResult = res.data;
+        if (res.data.commander_response) {
+          if (res.data.commander_response.session_id) {
+            this.state.sessionId = res.data.commander_response.session_id;
+          }
+          this._pushAgentResponseMessage(res.data.commander_response);
+        }
+        await this.loadAll();
+        this.renderAll();
+        const dec = res.data.event?.decision;
+        if (dec === 'escalated_to_commander' && res.data.event?.handoff_triggered) {
+          Toast?.warn?.('🚨 Agente 1 detectó violación crítica y escaló el incidente al Agente 2.');
+        } else if (res.data.handoff_blocked_by_kill_switch) {
+          Toast?.error?.('🛑 Kill Switch activo: Agente 1 congeló el escalamiento al Agente 2.');
+        } else if (dec === 'auto_dismissed_noise') {
+          Toast?.success?.('🐦 Agente 1 clasificó y descartó el ruido automáticamente (0 tokens).');
+        } else {
+          Toast?.info?.('🛡️ Agente 1 completó la evaluación.');
+        }
+      }
+    } catch (err) {
+      Toast?.error?.(err?.message || 'Error evaluando con el Agente 1.');
+    } finally {
+      if (btn) { btn.disabled = false; btn.textContent = '🛡️ Evaluar con Agente 1'; }
+    }
+  }
+
+  async runTeamDemo(scenario) {
+    if (typeof AgentService === 'undefined' || typeof AgentService.runTeamDemoFlow !== 'function') return;
+    try {
+      const res = await AgentService.runTeamDemoFlow(scenario);
+      if (res?.data) {
+        this.state.lastSentinelResult = res.data;
+        if (res.data.commander_response) {
+          if (res.data.commander_response.session_id) {
+            this.state.sessionId = res.data.commander_response.session_id;
+          }
+          this._pushAgentResponseMessage(res.data.commander_response);
+        }
+        await this.loadAll();
+        this.renderAll();
+        if (scenario === 'noise_bird') {
+          this.switchWorkspaceView('sentinel');
+          Toast?.success?.(res.data.summary || '🐦 Demo Agente 1 (filtro automático) completada.');
+        } else {
+          this.switchWorkspaceView('commander');
+          Toast?.warn?.(res.data.summary || '🚨 Demo flujo completo Agente 1 -> Agente 2 completada.');
+        }
+      }
+    } catch (err) {
+      Toast?.error?.(err?.message || 'No se pudo ejecutar la demo multi-agente.');
+    }
   }
 
   switchTab(tabName) {
@@ -609,6 +819,7 @@ export class AgentWorkspaceViewModel {
           executed_actions: Array.isArray(meta.executed_actions) ? meta.executed_actions : [],
           artifacts: Array.isArray(meta.artifacts) ? meta.artifacts : [],
           rag_citations: rawCites.map(c => (typeof c === 'string' ? { source: c, doc_id: c } : c)),
+          handoff: meta.handoff || null,
           action_proofs: [],
           timestamp: m.created_at ? new Date(m.created_at).toLocaleTimeString('es-CO') : '',
         };
@@ -647,6 +858,7 @@ export class AgentWorkspaceViewModel {
       artifacts: Array.isArray(resData.artifacts) ? resData.artifacts : [],
       memory_saved: Array.isArray(resData.memory_saved) ? resData.memory_saved : [],
       rag_citations: Array.isArray(resData.rag_citations) ? resData.rag_citations : [],
+      handoff: resData.handoff || null,
       ui_effects: uiFx,
       action_proofs: Array.isArray(uiFx.action_proofs) ? uiFx.action_proofs : [],
       timestamp: new Date().toLocaleTimeString('es-CO'),
@@ -820,18 +1032,29 @@ export class AgentWorkspaceViewModel {
         updated_at: data?.updated_at || null,
       };
       this.renderHeader();
+      this.renderTeamHeader();
     });
-    this._wsHandlers = [u1, u2, u3, u4, u5, u6, u7, u8];
+    const u9 = WebSocketService.on('agent_handoff_event', async () => {
+      await this.loadAll();
+      this.renderTeamHeader();
+      this.renderSentinelPanel();
+      this.renderHandoffsPanel();
+    });
+    this._wsHandlers = [u1, u2, u3, u4, u5, u6, u7, u8, u9];
   }
 
   renderAll() {
     this.renderHeader();
+    this.renderTeamHeader();
     this.renderMessages();
+    this.renderSentinelPanel();
+    this.renderHandoffsPanel();
     this.renderMapLayers();
     this.renderLiveTab();
     this.renderActionsTab();
     this.renderMemoryTab();
     this.renderLlmOpsTab();
+    this.switchWorkspaceView(this.state.workspaceView || 'commander');
   }
 
   renderHeader() {
@@ -944,11 +1167,21 @@ export class AgentWorkspaceViewModel {
       const hdr = document.createElement('div');
       hdr.textContent = isUser
         ? `OPERADOR · ${msg.timestamp || ''}`
-        : `AGENTE IA · ${String(msg.recommended_action || 'OK').replaceAll('_', ' ')} [${msg.priority || 'INFO'}] · ${msg.provider || 'deterministic'} (${msg.latency_ms ?? 0} ms)`;
+        : `AGENTE 2 (COMANDANTE) · ${String(msg.recommended_action || 'OK').replaceAll('_', ' ')} [${msg.priority || 'INFO'}] · ${msg.provider || 'deterministic'} (${msg.latency_ms ?? 0} ms)`;
       if (hdr.style) {
         hdr.style.fontSize = '10px';
         hdr.style.fontFamily = 'var(--font-mono)';
         hdr.style.color = isUser ? 'var(--text-accent)' : 'var(--success)';
+      }
+
+      let handoffBadge = null;
+      if (!isUser && msg.handoff) {
+        handoffBadge = document.createElement('div');
+        handoffBadge.className = 'agent-handoff-badge';
+        const isReverse = msg.handoff.direction === 'commander_to_sentinel';
+        handoffBadge.textContent = isReverse
+          ? `🔗 Verificación con Agente 1 (Centinela)${msg.handoff.reason ? ` · ${msg.handoff.reason}` : ''}`
+          : `🔗 Escalado desde Agente 1 (Centinela)${msg.handoff.reason ? ` · ${msg.handoff.reason}` : ''}`;
       }
 
       const rawBodyText = isUser ? String(msg.text || '') : this._cleanMarkdownText(msg.text || '');
@@ -971,9 +1204,12 @@ export class AgentWorkspaceViewModel {
         body.textContent = rawBodyText;
       }
 
-      const fallbackLines = [hdr.textContent, rawBodyText];
+      const fallbackLines = [hdr.textContent];
+      if (handoffBadge) fallbackLines.push(handoffBadge.textContent);
+      fallbackLines.push(rawBodyText);
       if (typeof bubble.appendChild === 'function') {
         this._append(bubble, hdr);
+        if (handoffBadge) this._append(bubble, handoffBadge);
         this._append(bubble, body);
       }
 
@@ -985,8 +1221,13 @@ export class AgentWorkspaceViewModel {
           strip.className = 'agent-tool-strip';
           tools.forEach((tName) => {
             const pill = document.createElement('span');
-            pill.className = 'agent-tool-pill';
-            pill.textContent = `🔧 ${tName}`;
+            if (tName === 'evaluate_goal_agent') {
+              pill.className = 'agent-tool-pill sentinel-call';
+              pill.textContent = '🛡️ Consulta a Agente 1 (Centinela)';
+            } else {
+              pill.className = 'agent-tool-pill';
+              pill.textContent = `🔧 ${tName}`;
+            }
             this._append(strip, pill);
           });
           this._append(bubble, strip);
@@ -1105,6 +1346,9 @@ export class AgentWorkspaceViewModel {
           const spanTextLines = [summaryEl.textContent];
           spans.slice(0, 16).forEach((sp) => {
             const name = String(sp?.span || 'step');
+            const displayName = name === 'tool:evaluate_goal_agent'
+              ? '🛡️ Agente 1 (Centinela) · evaluate_goal_agent'
+              : (name.startsWith('handoff:') ? `🔗 ${name}` : name);
             const dur = Number(sp?.duration_ms || 0);
             const st = String(sp?.status || 'ok');
             const detail = String(sp?.detail || '').trim();
@@ -1112,7 +1356,7 @@ export class AgentWorkspaceViewModel {
             const outSum = String(sp?.output_summary || '').trim();
             const pct = Math.max(6, Math.min(100, Math.round((dur / maxMs) * 100)));
 
-            const lineSummary = `${name} (${dur.toFixed(1)} ms · ${st})${detail ? ` · ${detail}` : ''}`;
+            const lineSummary = `${displayName} (${dur.toFixed(1)} ms · ${st})${detail ? ` · ${detail}` : ''}`;
             const ioLine = (inSum || outSum)
               ? `IN: ${inSum || '—'} | OUT: ${outSum || '—'}`
               : '';
@@ -1129,7 +1373,9 @@ export class AgentWorkspaceViewModel {
               if (meta.style) {
                 meta.style.fontSize = '10px';
                 meta.style.fontFamily = 'var(--font-mono)';
-                meta.style.color = st === 'blocked' ? 'var(--danger)' : 'var(--text-secondary)';
+                meta.style.color = name.startsWith('handoff:')
+                  ? '#ffd54f'
+                  : (st === 'blocked' ? 'var(--danger)' : 'var(--text-secondary)');
               }
               const track = document.createElement('div');
               track.className = 'agent-span-bar-track';
@@ -1137,9 +1383,9 @@ export class AgentWorkspaceViewModel {
               fill.className = 'agent-span-bar-fill';
               if (fill.style) {
                 fill.style.width = `${pct}%`;
-                fill.style.background = name.startsWith('tool:')
-                  ? '#00e676'
-                  : (st === 'blocked' ? '#ff1744' : '#00d4ff');
+                fill.style.background = name.startsWith('handoff:')
+                  ? '#ffd54f'
+                  : (name.startsWith('tool:') ? '#00e676' : (st === 'blocked' ? '#ff1744' : '#00d4ff'));
               }
               this._append(track, fill);
               this._append(item, meta);
@@ -1385,7 +1631,7 @@ export class AgentWorkspaceViewModel {
       const sat = ops.satisfaction_pct != null ? `${ops.satisfaction_pct}%` : 'N/D';
       const votesTxt = `👍${ops.feedback_up_count ?? 0}/👎${ops.feedback_down_count ?? 0}`;
       const kpis = [
-        { lbl: 'Versión Prompt', val: String(ops.prompt_version || 'cuas-agent-v2.0'), color: 'var(--text-accent)' },
+        { lbl: 'Versión Prompt', val: String(ops.prompt_version || 'cuas-agent-v2.1'), color: 'var(--text-accent)' },
         { lbl: 'Costo Est. USD', val: `$${Number(ops.total_estimated_cost_usd || 0).toFixed(4)}`, color: 'var(--success)' },
         { lbl: 'Tasa Error', val: `${Number(ops.error_rate_pct || 0).toFixed(1)}%`, color: Number(ops.error_rate_pct || 0) > 10 ? 'var(--danger)' : 'var(--text-primary)' },
         { lbl: `Satisfacción ${votesTxt}`, val: sat, color: 'var(--warning)' },
@@ -1455,6 +1701,226 @@ export class AgentWorkspaceViewModel {
       row.className = 'agent-live-card';
       row.textContent = `🔧 ${t.name} — ${t.description || ''}`;
       this._append(mcpList, row);
+    });
+  }
+
+  renderTeamHeader() {
+    const ov = this.state.teamOverview || {};
+    const ksActive = Boolean(this.state.killSwitch?.active);
+    const s1 = ov.agent_1_sentinel || {};
+    const s2 = ov.agent_2_commander || {};
+    const conn = ov.connection || {};
+
+    const events = Array.isArray(this.state.sentinelEvents) ? this.state.sentinelEvents : [];
+    const autoMode = s1.auto_mode !== undefined ? Boolean(s1.auto_mode) : true;
+    const totalEval = s1.total_evaluated ?? events.length;
+    const dismissed = s1.noise_dismissed ?? events.filter(e => e.decision === 'auto_dismissed_noise').length;
+    const escalated = s1.escalated ?? events.filter(e => e.decision === 'escalated_to_commander').length;
+    const avgLat = Number(s1.avg_latency_ms || 0).toFixed(1);
+
+    const sBadge = document.getElementById('sentinel-status-badge');
+    if (sBadge) {
+      sBadge.textContent = !autoMode ? 'PAUSADO' : (ksActive ? 'SOLO LECTURA (KS)' : 'ONLINE · AUTO');
+      sBadge.className = !autoMode ? 'badge badge-warning' : (ksActive ? 'badge badge-danger' : 'badge badge-success');
+    }
+    const sMetrics = document.getElementById('sentinel-card-metrics');
+    if (sMetrics) {
+      sMetrics.textContent = `${totalEval} evaluados · ${dismissed} ruido filtrado · ${escalated} escalados (${avgLat} ms)`;
+    }
+    const sToggle = document.getElementById('btn-sentinel-auto-toggle');
+    if (sToggle) {
+      sToggle.textContent = autoMode ? 'Pausar Auto' : 'Activar Auto';
+    }
+
+    const connCounters = document.getElementById('team-handoff-counters');
+    if (connCounters) {
+      const fwd = conn.sentinel_to_commander_count ?? events.filter(e => e.handoff_triggered).length;
+      const rev = conn.commander_to_sentinel_count ?? 0;
+      connCounters.textContent = `${fwd} escalados (A1→A2) · ${rev} consultas inversas (A2→A1)`;
+    }
+
+    const cBadge = document.getElementById('commander-status-badge');
+    const isAutoCmd = String(s2.autonomy_mode || this.state.autonomyMode || 'supervised').toLowerCase() === 'autonomous';
+    if (cBadge) {
+      cBadge.textContent = ksActive ? 'CONGELADO (KS)' : (isAutoCmd ? 'AUTÓNOMO TOTAL' : 'SUPERVISADO HITL');
+      cBadge.className = ksActive ? 'badge badge-danger' : (isAutoCmd ? 'badge badge-warning' : 'badge badge-info');
+    }
+    const cMetrics = document.getElementById('commander-card-metrics');
+    if (cMetrics) {
+      const runs = s2.total_runs ?? this.state.llmOps?.total_runs ?? 0;
+      const pending = s2.pending_hitl ?? (this.state.actions || []).filter(a => a.status === 'pending_approval').length;
+      const prov = s2.llm_provider || 'deterministic';
+      cMetrics.textContent = `${runs} trazas · ${pending} HITL pendientes · ${prov}`;
+    }
+  }
+
+  renderSentinelPanel() {
+    const detSel = document.getElementById('sentinel-detection-select');
+    if (detSel && typeof document.createElement === 'function') {
+      const prevVal = String(detSel.value || '');
+      this._clearEl(detSel);
+      const optManual = document.createElement('option');
+      optManual.value = '';
+      optManual.textContent = 'Usar telemetría manual abajo';
+      this._append(detSel, optManual);
+      (this.state.detections || []).filter(d => d.status === 'active' || d.status === 'pending').forEach((d) => {
+        const opt = document.createElement('option');
+        opt.value = d.id;
+        opt.textContent = `DET-${String(d.id).slice(0, 8)} · ${d.altitude}m · [${String(d.threatLevel).toUpperCase()}]`;
+        if (prevVal && prevVal === d.id) opt.selected = true;
+        this._append(detSel, opt);
+      });
+    }
+
+    const resBox = document.getElementById('sentinel-eval-result');
+    if (resBox && typeof document.createElement === 'function') {
+      this._clearEl(resBox);
+      const r = this.state.lastSentinelResult;
+      if (!r || !r.event) {
+        const info = document.createElement('div');
+        info.className = 'agent-live-card';
+        info.textContent = 'Selecciona un preset (Ave inofensiva, Vuelo normal o Intrusión crítica) o una detección real de BD y pulsa "Evaluar con Agente 1".';
+        this._append(resBox, info);
+      } else {
+        const ev = r.event;
+        const card = document.createElement('div');
+        card.className = 'agent-live-card';
+        const decLabels = {
+          auto_dismissed_noise: '✅ DESCARTADO AUTOMÁTICAMENTE (0 tokens LLM)',
+          escalated_to_commander: '🚨 ESCALADO AL AGENTE 2 (HANDOFF)',
+          monitor_normal: '⚠️ MONITOREAR (SIN ESCALAMIENTO)',
+        };
+        const headText = `${decLabels[ev.decision] || ev.decision} · ${ev.drone_id} · Threat=${ev.threat_level} · Risk=${ev.risk_score}/100 · ${ev.latency_ms} ms`;
+        card.textContent = headText;
+
+        if (typeof card.appendChild === 'function') {
+          card.textContent = '';
+          const headEl = document.createElement('strong');
+          headEl.textContent = headText;
+          if (headEl.style) headEl.style.fontSize = '11px';
+          this._append(card, headEl);
+
+          if (r.handoff_blocked_by_kill_switch) {
+            const ksWarn = document.createElement('div');
+            ksWarn.className = 'agent-hitl-rejected';
+            ksWarn.textContent = '🛑 Kill Switch activo: se detectó violación crítica pero el handoff autónomo hacia el Agente 2 quedó congelado.';
+            this._append(card, ksWarn);
+          }
+
+          const goalsWrap = document.createElement('div');
+          goalsWrap.className = 'agent-sentinel-goals';
+          const goals = Array.isArray(r.goals_status) ? r.goals_status : [];
+          goals.forEach((g) => {
+            const row = document.createElement('div');
+            const st = String(g.status || 'satisfied');
+            row.className = `agent-goal-row ${st}`;
+            const icon = st === 'violated' ? '🔴' : (st === 'warning' ? '🟡' : '🟢');
+            row.textContent = `${icon} Meta ${g.index}: ${g.goal} — ${g.detail}`;
+            this._append(goalsWrap, row);
+          });
+          this._append(card, goalsWrap);
+
+          if (ev.handoff_triggered) {
+            const jumpBtn = document.createElement('button');
+            jumpBtn.type = 'button';
+            jumpBtn.className = 'btn btn-primary btn-sm';
+            jumpBtn.textContent = 'Ver respuesta del Agente 2 →';
+            jumpBtn.addEventListener?.('click', async () => {
+              if (ev.commander_session_id && ev.commander_session_id !== this.state.sessionId) {
+                await this.loadSession(ev.commander_session_id);
+              }
+              this.switchWorkspaceView('commander');
+            });
+            this._append(card, jumpBtn);
+          }
+        }
+        this._append(resBox, card);
+      }
+    }
+
+    const listEl = document.getElementById('sentinel-events-list');
+    if (listEl && typeof document.createElement === 'function') {
+      this._clearEl(listEl);
+      const evs = Array.isArray(this.state.sentinelEvents) ? this.state.sentinelEvents : [];
+      if (evs.length === 0) {
+        const empty = document.createElement('div');
+        empty.className = 'agent-live-card';
+        empty.textContent = 'Sin evaluaciones registradas aún en el Agente 1 (Centinela).';
+        this._append(listEl, empty);
+        return;
+      }
+      evs.slice(0, 20).forEach((ev) => {
+        const item = document.createElement('div');
+        item.className = ev.decision === 'auto_dismissed_noise'
+          ? 'agent-proof-card'
+          : (ev.decision === 'escalated_to_commander' ? 'agent-hitl-inline' : 'agent-live-card');
+        const tag = ev.decision === 'auto_dismissed_noise'
+          ? 'FILTRO AUTO'
+          : (ev.decision === 'escalated_to_commander' ? 'HANDOFF A2' : 'MONITOR');
+        const reasonTxt = String(ev.goals_summary?.reason || '');
+        const summaryLine = `[${tag}] ${ev.drone_id} · ${ev.threat_level} (${ev.risk_score}/100) · ${ev.latency_ms} ms${reasonTxt ? ` — ${reasonTxt}` : ''}`;
+        item.textContent = summaryLine;
+        if (typeof item.appendChild === 'function' && ev.commander_session_id) {
+          const btn = document.createElement('button');
+          btn.type = 'button';
+          btn.className = 'btn btn-secondary btn-sm';
+          btn.textContent = 'Ver en Agente 2 →';
+          btn.addEventListener?.('click', async () => {
+            await this.loadSession(ev.commander_session_id);
+            this.switchWorkspaceView('commander');
+          });
+          this._append(item, btn);
+        }
+        this._append(listEl, item);
+      });
+    }
+  }
+
+  renderHandoffsPanel() {
+    const orchBadge = document.getElementById('team-support-orchestrator');
+    const orch = this.state.teamOverview?.support_orchestrator;
+    if (orchBadge && orch) {
+      orchBadge.textContent = `${orch.name}: ${orch.role}`;
+    }
+
+    const listEl = document.getElementById('team-handoffs-list');
+    if (!listEl || typeof document.createElement !== 'function') return;
+    this._clearEl(listEl);
+
+    const conn = this.state.teamOverview?.connection;
+    const rawHandoffs = Array.isArray(conn?.recent_handoffs)
+      ? conn.recent_handoffs
+      : (this.state.sentinelEvents || []).filter(e => e.decision === 'escalated_to_commander');
+
+    if (rawHandoffs.length === 0) {
+      const empty = document.createElement('div');
+      empty.className = 'agent-live-card';
+      empty.textContent = 'Aún no hay escalamientos (Handoffs) registrados del Agente 1 al Agente 2. Usa "Probar Flujo Agente 1 -> Agente 2" o evalúa una intrusión >120 m.';
+      this._append(listEl, empty);
+      return;
+    }
+
+    rawHandoffs.forEach((h) => {
+      const card = document.createElement('div');
+      card.className = h.handoff_triggered ? 'agent-hitl-inline' : 'agent-hitl-rejected';
+      const statusTxt = h.handoff_triggered
+        ? `Handoff completado (${h.commander_provider || h.commander_status || 'agente 2'})`
+        : 'Escalamiento bloqueado / pendiente (Kill Switch o solo evaluación)';
+      const reason = h.goals_summary?.reason || '';
+      const line = `🔗 Agente 1 → Agente 2 | ${h.drone_id} [${h.threat_level} · ${h.risk_score}/100] | ${statusTxt}${reason ? ` — ${reason}` : ''}`;
+      card.textContent = line;
+      if (typeof card.appendChild === 'function' && h.commander_session_id) {
+        const goBtn = document.createElement('button');
+        goBtn.type = 'button';
+        goBtn.className = 'btn btn-primary btn-sm';
+        goBtn.textContent = 'Abrir respuesta en Agente 2 →';
+        goBtn.addEventListener?.('click', async () => {
+          await this.loadSession(h.commander_session_id);
+          this.switchWorkspaceView('commander');
+        });
+        this._append(card, goBtn);
+      }
+      this._append(listEl, card);
     });
   }
 

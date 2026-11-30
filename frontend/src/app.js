@@ -178,17 +178,20 @@ export const Layout = {
           ${navItems.map(section => `
             <div class="nav-section">
               <div class="nav-section-label">${escapeHtml(section.label)}</div>
-              ${section.items.map(item => `
-                <a class="nav-item ${activePath === item.path ? 'active' : ''}"
+              ${section.items.map(item => {
+                const isActive = this._isNavItemActive(item, activePath);
+                return `
+                <a class="nav-item ${isActive ? 'active' : ''}"
                    href="${item.path}"
                    id="nav-${item.id}"
                    aria-label="${escapeHtml(item.label)}"
-                   aria-current="${activePath === item.path ? 'page' : 'false'}">
+                   aria-current="${isActive ? 'page' : 'false'}">
                   <span class="nav-icon" aria-hidden="true">${item.icon}</span>
                   <span class="nav-label">${escapeHtml(item.label)}</span>
                   ${item.badge ? `<span class="nav-badge" id="badge-${item.id}">${item.badge}</span>` : ''}
                 </a>
-              `).join('')}
+              `;
+              }).join('')}
             </div>
           `).join('')}
         </div>
@@ -259,14 +262,31 @@ export const Layout = {
     return labels[role] || role;
   },
 
+  _isNavItemActive(item, activePath) {
+    const rawActive = String(activePath || '');
+    const basePath = rawActive.split('?')[0];
+    let queryStr = rawActive.includes('?') ? rawActive.split('?')[1] : '';
+    if (!queryStr && typeof window !== 'undefined' && window.location?.hash?.includes('?')) {
+      queryStr = window.location.hash.split('?')[1];
+    }
+    const tab = queryStr ? (new URLSearchParams(queryStr).get('tab') || '') : '';
+    if (item.matchPath === '#/agent') {
+      if (basePath !== '#/agent') return false;
+      if (item.matchTab === 'sentinel') return tab === 'sentinel';
+      return tab !== 'sentinel';
+    }
+    return basePath === item.path;
+  },
+
   _getNavItems(role) {
     const all = {
       main: [
-        { id: 'dashboard',   path: '#/dashboard',   icon: '📊', label: 'Dashboard',    roles: ['admin','operator','analyst'] },
-        { id: 'agent',       path: '#/agent',       icon: '🤖', label: 'Agente IA',    roles: ['admin','operator','analyst'], badge: null },
-        { id: 'detections',  path: '#/detections',  icon: '🎯', label: 'Detecciones',  roles: ['admin','operator','analyst'] },
-        { id: 'alerts',      path: '#/alerts',      icon: '🔔', label: 'Alertas',      roles: ['admin','operator','analyst'], badge: null },
-        { id: 'trajectory',  path: '#/trajectory',  icon: '🛤️', label: 'Trayectorias', roles: ['admin','operator','analyst'] },
+        { id: 'dashboard',      path: '#/dashboard',          icon: '📊', label: 'Dashboard',            roles: ['admin','operator','analyst'] },
+        { id: 'agent-sentinel', path: '#/agent?tab=sentinel', matchPath: '#/agent', matchTab: 'sentinel',  icon: '🛡️', label: 'Agente 1 · Centinela',  roles: ['admin','operator','analyst'] },
+        { id: 'agent',          path: '#/agent?tab=commander', matchPath: '#/agent', matchTab: 'commander', icon: '🧠', label: 'Agente 2 · Comandante', roles: ['admin','operator','analyst'], badge: null },
+        { id: 'detections',     path: '#/detections',         icon: '🎯', label: 'Detecciones',          roles: ['admin','operator','analyst'] },
+        { id: 'alerts',         path: '#/alerts',             icon: '🔔', label: 'Alertas',              roles: ['admin','operator','analyst'], badge: null },
+        { id: 'trajectory',     path: '#/trajectory',         icon: '🛤️', label: 'Trayectorias',         roles: ['admin','operator','analyst'] },
       ],
       config: [
         { id: 'zones',       path: '#/zones',       icon: '🗺️', label: 'Zonas Restringidas', roles: ['admin','operator','analyst'] },
@@ -569,6 +589,17 @@ export const Layout = {
       }
       if (typeof window !== 'undefined' && typeof CustomEvent !== 'undefined') {
         window.dispatchEvent(new CustomEvent('aeroguard:agent-effect', { detail: { type: 'kill_switch', data } }));
+      }
+    });
+
+    WebSocketService.on('agent_handoff_event', (data) => {
+      this.refreshAgentBadge();
+      const sev = data?.sentinel_event;
+      if (sev?.decision === 'escalated_to_commander' && sev?.handoff_triggered && window.location?.hash?.startsWith('#/agent') === false) {
+        Toast.warn(`🔗 Agente 1 (Centinela) escaló ${sev.drone_id || 'incidente'} al Agente 2 (Comandante).`);
+      }
+      if (typeof window !== 'undefined' && typeof CustomEvent !== 'undefined') {
+        window.dispatchEvent(new CustomEvent('aeroguard:agent-effect', { detail: { type: 'handoff', data } }));
       }
     });
   },

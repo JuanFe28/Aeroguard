@@ -915,7 +915,116 @@
   grid-template-columns: repeat(2, minmax(0, 1fr));
   gap: 8px;
 }
+.agent-team-grid {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) minmax(240px, 0.72fr) minmax(0, 1fr);
+  gap: 10px;
+  align-items: stretch;
+}
+.agent-team-card,
+.agent-team-connector {
+  padding: 12px 14px;
+  border-radius: var(--radius-lg);
+  border: 1px solid rgba(0, 212, 255, 0.22);
+  background: rgba(16, 24, 46, 0.9);
+  display: flex;
+  flex-direction: column;
+  justify-content: space-between;
+  gap: 8px;
+}
+.agent-team-card.sentinel {
+  border-color: rgba(0, 230, 118, 0.32);
+}
+.agent-team-card.commander {
+  border-color: rgba(0, 212, 255, 0.34);
+}
+.agent-team-card.active-agent {
+  box-shadow: 0 0 0 1px rgba(0, 212, 255, 0.45), 0 8px 22px rgba(0, 212, 255, 0.12);
+}
+.agent-team-connector {
+  border-style: dashed;
+  border-color: rgba(255, 179, 0, 0.42);
+  background: rgba(255, 179, 0, 0.05);
+  text-align: center;
+  align-items: center;
+}
+.agent-ws-mode-tabs {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+}
+.agent-ws-mode-btn {
+  padding: 8px 14px;
+  border-radius: var(--radius-md);
+  border: 1px solid var(--glass-border);
+  background: rgba(19, 28, 53, 0.75);
+  color: var(--text-secondary);
+  font-size: 12px;
+  font-weight: 600;
+  cursor: pointer;
+}
+.agent-ws-mode-btn.active {
+  color: var(--text-accent);
+  border-color: rgba(0, 212, 255, 0.55);
+  background: rgba(0, 212, 255, 0.14);
+}
+.agent-workspace-pane[hidden] {
+  display: none !important;
+}
+.agent-sentinel-layout {
+  display: grid;
+  grid-template-columns: minmax(0, 1.05fr) minmax(0, 1fr);
+  gap: var(--spacing-md);
+  align-items: start;
+}
+.agent-sentinel-card {
+  background: var(--bg-card);
+  border: 1px solid var(--border-card);
+  border-radius: var(--radius-lg);
+  padding: 14px;
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+}
+.agent-sentinel-goals {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+.agent-goal-row {
+  padding: 7px 10px;
+  border-radius: var(--radius-sm);
+  border: 1px solid var(--glass-border);
+  background: rgba(10, 14, 26, 0.65);
+  font-size: 11px;
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+}
+.agent-goal-row.satisfied { border-color: rgba(0, 230, 118, 0.35); }
+.agent-goal-row.warning   { border-color: rgba(255, 179, 0, 0.45); }
+.agent-goal-row.violated  { border-color: rgba(255, 23, 68, 0.55); background: rgba(255, 23, 68, 0.08); }
+.agent-handoff-badge {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  padding: 4px 10px;
+  border-radius: var(--radius-sm);
+  background: rgba(255, 179, 0, 0.14);
+  border: 1px solid rgba(255, 179, 0, 0.45);
+  color: #ffd54f;
+  font-size: 11px;
+  font-weight: 600;
+}
+.agent-tool-pill.sentinel-call {
+  background: rgba(0, 230, 118, 0.14);
+  border-color: rgba(0, 230, 118, 0.48);
+  color: #69f0ae;
+  font-weight: 600;
+}
 @media (max-width: 1100px) {
+  .agent-team-grid,
+  .agent-sentinel-layout,
   .agent-ws-grid { grid-template-columns: minmax(0, 1fr); }
   .agent-chat-panel,
   .agent-live-panel { min-height: 480px; max-height: none; }

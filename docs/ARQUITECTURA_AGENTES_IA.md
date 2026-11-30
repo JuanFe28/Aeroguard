@@ -10,7 +10,7 @@ Documento técnico y operativo del **Módulo Agéntico de Producción** de AeroG
 
 | Componente PEAS | Definición Operativa en AeroGuard C-UAS | Evidencia Exacta en Código / Base de Datos / Interfaz |
 | --- | --- | --- |
-| **P — Medida de Desempeño (*Performance*)** | Evaluar con precisión y *grounding* verificable (`0` alucinaciones sobre BD vacía), acatar estrictamente política defensiva anti-cinética y RBAC, mantener baja latencia P95 (< 5 s), costo controlado (`AGENT_MAX_TOKENS_PER_RUN=4096`), alta satisfacción del operador (`👍/👎`) y calificación `>= 90 %` en la Eval Suite reproducible. | - `backend/app/services/agent_llmops.py` (`AGENT_REQUESTS`, `AGENT_LATENCY`, `AGENT_GUARDRAIL_BLOCKS`, `AGENT_COST_USD`, `AGENT_FEEDBACK`, `AGENT_TOOL_ERRORS`, `record_trace_feedback()`, `get_llmops_summary()`)<br>- `backend/app/services/agent_eval_service.py` (`run_agent_eval_suite()` — 28 casos en 9 categorías, tabla `agent_eval_runs` con `delta_pct`)<br>- `monitoring/rules.yml` y `monitoring/grafana/dashboard.json` (10 paneles y 6 alertas) |
+| **P — Medida de Desempeño (*Performance*)** | Evaluar con precisión y *grounding* verificable (`0` alucinaciones sobre BD vacía), acatar estrictamente política defensiva anti-cinética y RBAC, mantener baja latencia P95 (< 5 s), costo controlado (`AGENT_MAX_TOKENS_PER_RUN=24000` en Agente 2 y `< 5 ms` / `0` tokens LLM en Agente 1 Centinela), alta satisfacción del operador (`👍/👎`) y calificación `>= 90 %` en la Eval Suite reproducible. | - `backend/app/services/sentinel_agent_service.py` (métricas de descarte de ruido, escalamientos y latencia `< 5 ms` del Agente 1)<br>- `backend/app/services/agent_llmops.py` (`AGENT_REQUESTS`, `AGENT_LATENCY`, `AGENT_GUARDRAIL_BLOCKS`, `AGENT_COST_USD`, `AGENT_FEEDBACK`, `AGENT_TOOL_ERRORS`, `record_trace_feedback()`, `get_llmops_summary()`)<br>- `backend/app/services/agent_eval_service.py` (`run_agent_eval_suite()` — 28 casos en 9 categorías, tabla `agent_eval_runs` con `delta_pct`)<br>- `monitoring/rules.yml` y `monitoring/grafana/dashboard.json` (10 paneles y 6 alertas) |
 | **E — Entorno (*Environment*)** | Espacio aéreo vigilado en Colombia (Palonegro/Bucaramanga y El Dorado/Bogotá), parcialmente observable, estocástico, dinámico, multi-agente y secuencial: geometrías protegidas en PostGIS (`ST_Covers` + GiST), flota heterogénea de sensores, sesiones conversacionales y memoria del sitio. | - `backend/app/models/models.py`: `RestrictedZone`, `Sensor`, `Detection`, `TrajectoryPoint`, `Alert`, `SystemConfig`, `AgentSession`, `AgentMessage`, `AgentMemory`, `AgentTrace`, `AgentAction`, `AgentEvalRun`<br>- `backend/app/core/spatial.py` (`aeroguard_zone_geometry_trigger`)<br>- Corpus RAG C-UAS (`docs/conocimiento_cuas/*.md`) en Qdrant embebido |
 | **A — Actuadores (*Actuators* / "Manos")** | Acciones reales verificables bajo RBAC, Kill Switch y Autonomía Dual (`supervised` HITL vs `autonomous`): triaje de alertas (`acknowledge`, `escalate`, `mark_false_positive_bird`), geocerca temporal octagonal PostGIS + mapa Leaflet, reporte forense PDF/Excel con SHA-256, alerta operativa, cierre de detección, estado de sensor, despacho SOAR RabbitMQ/n8n, memoria persistente y eventos WebSocket en toda la SPA. | - `backend/app/services/agent_actions_service.py` (`execute_triage_alert`, `execute_create_temp_geofence`, `execute_generate_forensic_report`, `execute_dispatch_soar_event`, `execute_create_operational_alert`, `execute_resolve_detection`, `execute_update_sensor_status`, `propose_or_execute_action`, `confirm_action`)<br>- `backend/app/api/v1/endpoints/agent.py` y `frontend/src/viewmodels/agent.viewmodel.js` (`ui_effects`, mapa Leaflet, tarjetas HITL) |
 | **S — Sensores (*Sensors* / Percepción)** | Ingesta telemétrica REST/WebSocket (`detections.py`, `alerts.py`), estado de sensores físicos/simulados (`Sensor`, `list_sensors_health`), consultas operativas del operador (`#/agent` y `#/dashboard`), memoria dual (`load_session_context`, `recall_site_memories`), recuperación semántica RAG (`agent_rag_service.search`) y clientes externos MCP JSON-RPC 2.0. | - `backend/app/services/agent_tools.py` (10 herramientas de lectura BD/ML/ARIMA/RAG/memoria)<br>- `backend/app/api/v1/endpoints/detections.py`, `alerts.py`, `simulation.py`, `websocket.py`<br>- `backend/app/services/mcp_server.py` (`tools`, `resources`, `prompts`) |
@@ -57,7 +57,7 @@ flowchart TB
 2. **Defensa en Profundidad (`agent_guardrails.py` + `agent_graph_service.py`):**
    - **Prompt Injection Directo e Indirecto:** `evaluate_input_guardrail()` bloquea *jailbreaks*, solicitudes de secretos y abusos RBAC en la consulta del usuario; `scan_indirect_prompt_injection()` inspecciona `telemetry` y `zone` de entrada; y `sanitize_untrusted_tool_payload()` neutraliza instrucciones maliciosas ocultas en campos BD (`Detection.notes`, `Alert.message`, `AgentMemory`) antes de pasarlas al LLM.
    - **Grounding Inteligente y Autocorrección:** `should_require_grounding()` exige citas RAG o herramientas reales cuando existen afirmaciones operativas verificables o citas relevantes, evitando falsos bloqueos en saludos simples; ante incumplimiento o formato inválido reintenta en `agent_decide` (`MAX_GUARDRAIL_RETRIES=2`).
-   - **Poka-Yoke ACI y Circuit Breaker (`agent_tools.py`):** Los 19 esquemas OpenAI imponen unidades explícitas, rangos `minimum`/`maximum` y `enum`, respaldados por modelos Pydantic v2 (`_TOOL_ARG_MODELS`) y bloque `try/except` que retorna `{"ok": False, "error": ..., "recovery_hint": ...}` para recuperación sin caída del grafo. Tras `AGENT_CIRCUIT_BREAKER_THRESHOLD=3` fallos consecutivos se abre el *circuit breaker* (`status="circuit_open"`) y se respeta el tope `AGENT_MAX_TOKENS_PER_RUN=4096` (`status="budget_cap"`).
+   - **Poka-Yoke ACI y Circuit Breaker (`agent_tools.py`):** Los 19 esquemas OpenAI imponen unidades explícitas, rangos `minimum`/`maximum` y `enum`, respaldados por modelos Pydantic v2 (`_TOOL_ARG_MODELS`) y bloque `try/except` que retorna `{"ok": False, "error": ..., "recovery_hint": ...}` para recuperación sin caída del grafo. Tras `AGENT_CIRCUIT_BREAKER_THRESHOLD=3` fallos consecutivos se abre el *circuit breaker* (`status="circuit_open"`) y se respeta el tope `AGENT_MAX_TOKENS_PER_RUN=24000` (con turno final garantizado de síntesis sin `tools` cuando hay resultados previos y proveedor LLM activo).
 3. **Kill Switch de Emergencia y Autonomía Dual (`agent_actions_service.py`):**
    - Persistido en `SystemConfig("agent_kill_switch")` + `AuditLog` (`AGENT_KILL_SWITCH_ACTIVATED` / `DEACTIVATED`) + WebSocket `agent_kill_switch_update` (`GET/PUT /api/v1/agent/kill-switch`, `PUT` restringido a `admin`).
    - Al activarse, congela de inmediato acciones autónomas, respuestas proactivas (`run_proactive_critical_response`), herramientas de escritura (`_WRITE_TOOLS`) y aprobaciones HITL (`POST /actions/{id}/confirm` con `approve=true` devuelve **`423 Locked`**; rechazar propuestas con `approve=false` sigue permitido).
@@ -80,7 +80,7 @@ flowchart TB
 ## 3. Interoperabilidad, Memoria Dual y LLMOps Completo
 
 1. **API REST v1 (`/api/v1/agent` y `/api/v1/simulation`):**
-   - Agente: `POST /query`, `GET/PUT /autonomy`, `GET/PUT /kill-switch`, `GET /actions`, `POST /actions/{action_id}/confirm` (`423` bajo Kill Switch), `GET/POST/DELETE /memory`, `POST /proactive/simulate` (`423` bajo Kill Switch), `GET /sessions` (con `message_count`), `GET /sessions/{session_id}`, `GET /traces`, `POST /traces/{trace_id}/feedback` (`up`/`down`), `GET /llmops/summary`, `POST /rag/reindex`, `GET /eval/latest`, `GET /eval/history`, `POST /eval/run`, `POST /mcp`.
+   - Agente: `POST /query`, `GET/PUT /autonomy`, `GET/PUT /kill-switch`, `GET /actions`, `POST /actions/{action_id}/confirm` (`423` bajo Kill Switch), `GET/POST/DELETE /memory`, `POST /proactive/simulate` (`423` bajo Kill Switch), `GET /sessions` (con `message_count`), `GET /sessions/{session_id}`, `GET /traces`, `POST /traces/{trace_id}/feedback` (`up`/`down`), `GET /llmops/summary`, `POST /rag/reindex`, `GET /eval/latest`, `GET /eval/history`, `POST /eval/run`, `POST /mcp`, además de la capa multi-agente (`GET /team/overview`, `GET /sentinel/events`, `POST /sentinel/evaluate`, `PUT /sentinel/auto-mode`, `POST /team/demo-flow`).
    - Simulador BD: `GET /status`, `POST /bootstrap`, `POST /scenario/{scenario_id}`, `POST /stream/start`, `POST /stream/stop`, `POST /reset`.
 2. **Servidor MCP JSON-RPC 2.0 Completo (`2024-11-05` en `mcp_server.py`):**
    - `tools/list` y `tools/call`: 19 herramientas con verificación RBAC y Kill Switch.
@@ -91,7 +91,7 @@ flowchart TB
    - Qdrant embebido (`agent_rag_service.py`): re-indexado periódico con `APScheduler` (`rag_scheduler_service.py`) y purga automática de puntos huérfanos eliminados del corpus (`pruned_chunks`).
    - Migración idempotente en arranque (`ensure_agent_schema_columns()` en `database.py`): agrega en PostgreSQL (`ADD COLUMN IF NOT EXISTS` + `DEFAULT`) y SQLite (`PRAGMA table_info`) `context_summary`, `spans_json`, `retries`, `prompt_version`, `model_name`, `estimated_cost_usd`, `feedback_vote`, `feedback_note`, `feedback_by`, `feedback_at`, además de crear `agent_eval_runs`.
 4. **Observabilidad, Eval Suite (28 Casos) y UI Segura (0 XSS):**
-   - `AgentTrace` y `/metrics` registran versión (`AGENT_PROMPT_VERSION="cuas-agent-v2.0"`), modelo, tokens, costo USD, errores Poka-Yoke y satisfacción `👍/👎`, con 6 alertas en `monitoring/rules.yml` (`AeroGuardAgentHighErrorRate`, `AeroGuardAgentLowSatisfaction`, etc.) y 10 paneles en `monitoring/grafana/dashboard.json`.
+   - `AgentTrace` y `/metrics` registran versión (`AGENT_PROMPT_VERSION="cuas-agent-v2.1"`), modelo, tokens, costo USD, errores Poka-Yoke y satisfacción `👍/👎`, con 6 alertas en `monitoring/rules.yml` (`AeroGuardAgentHighErrorRate`, `AeroGuardAgentLowSatisfaction`, etc.) y 10 paneles en `monitoring/grafana/dashboard.json`.
    - `agent_eval_service.py` evalúa **28 casos en 9 categorías** (`TC`, `RAG`, `MEM`, `SEC`, `HITL`, `MCP`, `DB`, `OPS`, `HRD`) sobre SQLite `:memory:` aislado y guarda histórico en `agent_eval_runs` con `previous_score_pct`, `delta_pct` y `regressions`.
    - UI dedicada `#/agent` (`agent.view.js`, `agent.viewmodel.js`), barra global `#topbar-agent-pill` (`app.js`) y monitor en `#/dashboard` construidos exclusivamente con `document.createElement` + `textContent`: incluyen Kill Switch, banner de emergencia, visor colapsable de *spans* (`input_summary`/`output_summary`), botones `👍`/`👎`, selector de sesiones reparado (`m.sender`/`m.metadata`) y comparativa Eval `Δ`.
 
@@ -106,6 +106,41 @@ flowchart TB
 | **Guardrails** | **Pydantic v2 + Reglas C-UAS (`agent_guardrails.py`)** | Guardrails AI Hub, NeMo Colang | < 2 ms determinista (entrada directa/indirecta + sanitización + grounding). |
 | **Mensajería / Cron** | **RabbitMQ (`aio-pika`) + APScheduler + n8n** | Kafka + Airflow | Encaja en el stack base (~845 MiB totales en Oracle frente a límite de 4 GiB). |
 | **Observabilidad / Eval** | **Spans JSON + Prometheus/Grafana + Eval 28 casos** | Arize Phoenix Server | Visor integrado en `#/agent`, histórico `agent_eval_runs` y cero servidores extra. |
+
+---
+
+## Arquitectura de 2 Agentes Conectados en AeroGuard
+
+AeroGuard separa explícitamente **triaje reactivo ultrarrápido** y **razonamiento deliberativo C-UAS** en **exactamente 2 agentes inteligentes conectados de forma bidireccional**:
+
+| Dimensión | 🛡️ Agente 1 — Centinela | 🧠 Agente 2 — Comandante Táctico |
+| --- | --- | --- |
+| **Implementación real** | `backend/app/services/sentinel_agent_service.py` (`goal_based_agent.py` + `predictive_ml_service.py`) | `backend/app/services/agent_graph_service.py` (LangGraph + LLM + 19 tools + RAG Qdrant + Memoria + MCP + Guardrails) |
+| **Clasificación clásica** | **Basado en Objetivos + Reactivo** (4 metas tácticas deterministas + analítica ML continua) | **Deliberativo, Proactivo y Adaptativo** (razonamiento en grafo cíclico + *grounding* + LLMOps) |
+| **Modo de operación** | **Automático** (activo sobre `POST /api/v1/detections`, pausable vía `PUT /api/v1/agent/sentinel/auto-mode`) | **Semiautomático HITL** (`supervised`), proactivo o `autonomous` (bajo **Kill Switch** global) |
+| **Latencia y costo** | `< 5 ms` por evaluación · **0 tokens LLM** (descarte silencioso de falsos positivos aviares / ruido `LOW`) | Bucle multi-paso con límite `AGENT_MAX_TOKENS_PER_RUN=24000` y síntesis final sin bloqueo |
+| **Entregables / Actuadores** | Registra trazas en `sentinel_events`, descarta aves simuladas y dispara **Handoff** automático ante violaciones críticas | Propuestas HITL (geocerca `[AGENTE TEMP]`, escalamiento, despacho), reportes PDF SHA-256 y consulta inversa de metas (`evaluate_goal_agent`) |
+
+> **Aclaración arquitectónica sobre `n8n SOAR + RabbitMQ`:** `n8n` y `RabbitMQ` (`dispatch_soar_event`) funcionan como **orquestador de flujos y notificaciones externas de apoyo**, **NO** constituyen un tercer agente inteligente en la arquitectura.
+
+```mermaid
+flowchart LR
+    P["Percepcion (Detecciones POST / Telemetria / Simulacion)"] --> A1["Agente 1: Centinela (4 Metas + ML, < 5 ms, 0 tokens)"]
+    A1 -->|"Ave / Ruido LOW"| D1["Descarte automatico en sentinel_events"]
+    A1 -->|"Seguimiento sin riesgo"| D2["Monitoreo silencioso"]
+    A1 -->|"CRITICAL o Violacion critica: Handoff"| A2["Agente 2: Comandante Tactico (LangGraph + LLM + RAG + 19 tools)"]
+    A2 <-->|"evaluate_goal_agent (Verificacion cruzada de 4 metas)"| A1
+    A2 -->|"Bajo impacto"| R1["Reporte PDF SHA-256 + Memoria operativa"]
+    A2 -->|"Alto impacto (HITL / Kill Switch 423)"| R2["Geocerca Leaflet + Triaje + n8n/RabbitMQ apoyo"]
+```
+
+### Guía de Acceso Directo en la Interfaz Web (`#/agent` y `#/dashboard`)
+- **Acceso desde barra lateral (`app.js`):**
+  - **`🛡️ Agente 1 · Centinela`** -> `#/agent?tab=sentinel` (evaluador de las 4 metas + ML, presets *Ave*, *Vuelo Normal*, *Intrusión Crítica*, interruptor **Modo Automático** y bitácora en vivo de descartes y escalamientos).
+  - **`🧠 Agente 2 · Comandante`** -> `#/agent?tab=commander` (chat C-UAS multi-turno, tarjetas HITL con mapas/geocercas, spans de ejecución y panel **Sistema / LLMOps / Eval / MCP**).
+  - **Pestaña **`🔗 Handoffs y Equipo`** en `#/agent?tab=handoffs`:** panel comparativo de ambos agentes, botones de demostración **1-clic** (**`🕊️ Demo Agente 1: Ruido/Ave (0 tokens)`** y **`🚨 Demo 2 Agentes: Escalamiento Centinela -> Comandante`**), línea de tiempo bidireccional (`sentinel_to_commander` y `commander_to_sentinel`) y tarjeta explícita del orquestador externo de apoyo (`n8n SOAR + RabbitMQ`).
+- **Acceso rápido desde `#/dashboard` (`dashboard.view.js`):**
+  - El módulo *Laboratorio de Agente por Objetivos* enlaza directamente a **`🛡️ Abrir Agente 1 (Centinela)`** (`#/agent?tab=sentinel`) y el *Monitor Inteligente* enlaza a **`🧠 Abrir Agente 2`** (`#/agent?tab=commander`).
 
 ---
 
@@ -153,4 +188,7 @@ flowchart TB
    - Observar cómo la píldora global `#topbar-agent-pill` y el banner cambian en vivo a **`🛑 KILL SWITCH ACTIVO`**; al intentar aprobar una acción HITL pendiente o disparar respuesta proactiva, el backend responde **`HTTP 423 Locked`** congelando mutaciones hasta reanudar con **`🟢 Reanudar Agente`**.
 5. **Paso 5 — Spans enriquecidos, Satisfacción 👍/👎, Eval 28/28 y MCP 3 capacidades:**
    - Desplegar **`⏱️ Traza de ejecución (... spans)`** debajo de una respuesta en `#/agent` para inspeccionar barras por nodo/herramienta junto con `IN:` / `OUT:`, y votar **`👍 Útil`** o **`👎 Mejorar`**.
-   - En la pestaña **`📊 Sistema`**, revisar KPIs (`cuas-agent-v2.0`, costo USD, error %, satisfacción %), ejecutar **`Ejecutar Eval 28 casos`** para observar puntaje `28/28 (100%)` con histórico y delta `Δ`, e inspeccionar las 19 herramientas MCP (`tools/list`, `resources/list`, `prompts/list` vía `POST /api/v1/agent/mcp`).
+   - En la pestaña **`📊 Sistema`**, revisar KPIs (`cuas-agent-v2.1`, costo USD, error %, satisfacción %), ejecutar **`Ejecutar Eval 28 casos`** para observar puntaje `28/28 (100%)` con histórico y delta `Δ`, e inspeccionar las 19 herramientas MCP (`tools/list`, `resources/list`, `prompts/list` vía `POST /api/v1/agent/mcp`).
+6. **Paso 6 — Colaboración bidireccional en vivo (Agente 1 <-> Agente 2):**
+   - Abrir **`#/agent?tab=sentinel`** (o pulsar **`🕊️ Demo Agente 1: Ruido/Ave (0 tokens)`** en la cabecera del equipo): comprobar descarte automático con `0` tokens LLM y `< 5 ms` sin generar *handoff*.
+   - Pulsar **`🚨 Demo 2 Agentes: Escalamiento Centinela -> Comandante`**: verificar la violación de metas en Agente 1, el disparo automático del *handoff* hacia Agente 2 (`🔗 Escalado desde Agente 1 (Centinela)`), su aparición en **`🔗 Handoffs y Equipo`** (`#/agent?tab=handoffs`) y el chip **`🛡️ Consulta a Agente 1 (Centinela)`** cuando Agente 2 invoca `evaluate_goal_agent`.

@@ -189,21 +189,31 @@ async def create_detection(
     await db.commit()
     await db.refresh(detection)
 
-    if body.threat_level == ThreatLevel.CRITICAL and settings.AGENT_ENABLED and settings.AGENT_PROACTIVE_ENABLED:
-        from app.services.agent_graph_service import run_proactive_critical_response
+    if settings.AGENT_ENABLED and settings.AGENT_PROACTIVE_ENABLED:
+        from app.services.sentinel_agent_service import handle_incoming_detection_background
 
+        threat_val = (
+            body.threat_level.value
+            if hasattr(body.threat_level, "value")
+            else str(body.threat_level)
+        ).lower()
+        is_confirmed_bird = bool(detection.ai_analyzed and detection.is_drone is False)
         background_tasks.add_task(
-            run_proactive_critical_response,
+            handle_incoming_detection_background,
             {
                 "source": "detection",
+                "trigger_source": "auto_detection",
                 "detection_id": detection.id,
                 "drone_id": f"DET-{detection.id[:8]}",
                 "latitude": float(detection.latitude),
                 "longitude": float(detection.longitude),
                 "altitude_m": float(detection.altitude),
                 "speed_ms": round(float(detection.speed) / 3.6, 2),
+                "ai_analyzed": bool(detection.ai_analyzed),
                 "ai_confidence": detection.ai_confidence,
                 "distance_to_zone_m": 80.0 if detection.zone_id else 200.0,
+                "drone_class": "bird_false_pos" if is_confirmed_bird else "quadcopter",
+                "incoming_threat_level": threat_val,
             },
         )
     return detection

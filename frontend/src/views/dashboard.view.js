@@ -227,6 +227,9 @@ export class DashboardView {
               <button type="button" class="btn btn-secondary btn-sm" id="btn-goal-demo" style="font-size:11px" title="Evaluar perfil aislado sin guardar una alerta">Evaluar modelo</button>
             </div>
             <p style="font-size:10px;color:var(--text-muted);margin:0">Referencia RAC 100 (120 m AGL); sin escritura en BD ni disparo de sirena.</p>
+            <div style="display:flex;justify-content:flex-end">
+              <a href="#/agent?tab=sentinel" id="btn-open-sentinel-from-lab" class="btn btn-primary btn-sm" style="font-size:10px;padding:3px 8px">🛡️ Abrir Agente 1 (Centinela)</a>
+            </div>
           </div>
           <div style="display:flex;justify-content:space-between;align-items:center;font-size:11px;color:var(--text-muted);padding-top:4px">
             <span id="ai-verdict-incident" style="font-family:var(--font-mono);font-size:10px">Sin incidente</span>
@@ -312,7 +315,7 @@ export class DashboardView {
             <div class="card-subtitle" style="font-size:11px" id="agent-llmops-summary">Qdrant RAG · 19 herramientas · Guardrails IN/OUT</div>
           </div>
           <div style="display:flex;align-items:center;gap:4px;flex-wrap:wrap">
-            <a href="#/agent" class="btn btn-primary btn-sm" id="btn-open-agent-workspace" style="font-size:9px;padding:2px 8px">Abrir Centro Agéntico</a>
+            <a href="#/agent?tab=commander" class="btn btn-primary btn-sm" id="btn-open-agent-workspace" style="font-size:9px;padding:2px 8px">🧠 Abrir Agente 2</a>
             <span class="badge badge-info" id="agent-autonomy-badge" style="font-size:9px">SUPERVISADO (HITL)</span>
             <button type="button" class="btn btn-secondary btn-sm" id="btn-agent-autonomy-toggle" style="font-size:9px;padding:2px 6px" title="Alternar entre Supervisado (HITL) y Autónomo Total (solo Admin)">Cambiar Modo</button>
             <span class="badge badge-success" id="agent-killswitch-badge" style="font-size:9px">KS OFF</span>

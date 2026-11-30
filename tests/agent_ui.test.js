@@ -566,3 +566,185 @@ test('renderiza spans enriquecidos, botones feedback 👍/👎, loadSession con 
     globalThis.fetch = savedFetch;
   }
 });
+
+test('organización multi-agente expone acceso directo a Agente 1 y Agente 2, evaluador Centinela, handoffs y escape XSS', async () => {
+  const makeRichEl = (type) => ({
+    type,
+    className: '',
+    textContent: '',
+    style: {},
+    classList: makeClassList(),
+    children: [],
+    handlers: {},
+    appendChild(child) { this.children.push(child); },
+    replaceChildren() { this.children = []; },
+    addEventListener(ev, fn) { this.handlers[ev] = fn; },
+    remove() {},
+  });
+  const savedCreateEl = globalThis.document.createElement;
+  const savedFetch = globalThis.fetch;
+  const savedToastShow = Toast.show;
+  const toasts = [];
+  Toast.show = (msg, type) => { toasts.push({ msg, type }); };
+
+  try {
+    globalThis.document.createElement = makeRichEl;
+
+    // 1. Menú lateral y Dashboard enlazan directamente ambos agentes y las plantillas exponen los nuevos selectores
+    const navOp = Layout._getNavItems('operator').flatMap(s => s.items || []);
+    const navAn = Layout._getNavItems('analyst').flatMap(s => s.items || []);
+    for (const items of [navOp, navAn]) {
+      const sItem = items.find(i => i.id === 'agent-sentinel');
+      const cItem = items.find(i => i.id === 'agent');
+      assert.ok(sItem, 'Sidebar debe incluir acceso directo a Agente 1');
+      assert.equal(sItem.path, '#/agent?tab=sentinel');
+      assert.match(sItem.label, /Agente 1.*Centinela/);
+      assert.ok(cItem, 'Sidebar debe incluir acceso directo a Agente 2');
+      assert.equal(cItem.path, '#/agent?tab=commander');
+      assert.match(cItem.label, /Agente 2.*Comandante/);
+    }
+
+    const dashTpl = new DashboardView()._template();
+    assert.match(dashTpl, /href="#\/agent\?tab=sentinel"[^>]*id="btn-open-sentinel-from-lab"/);
+    assert.match(dashTpl, /href="#\/agent\?tab=commander"[^>]*id="btn-open-agent-workspace"/);
+
+    const wsTpl = new AgentView()._template();
+    for (const reqId of [
+      'agent-team-header',
+      'agent-view-sentinel',
+      'agent-view-handoffs',
+      'btn-sentinel-evaluate',
+      'btn-demo-sentinel-bird',
+      'btn-demo-team-handoff',
+    ]) {
+      assert.ok(wsTpl.includes(`id="${reqId}"`), `AgentView debe incluir #${reqId}`);
+    }
+
+    // 2. applyRouteQuery({ tab: 'sentinel' }) cambia a la vista de Agente 1 y oculta Agente 2
+    const vm = new AgentWorkspaceViewModel();
+    vm.applyRouteQuery({ tab: 'sentinel' });
+    assert.equal(vm.state.workspaceView, 'sentinel');
+    assert.equal(element('agent-view-sentinel').hidden, false);
+    assert.equal(element('agent-view-commander').hidden, true);
+    assert.equal(element('agent-view-handoffs').hidden, true);
+
+    // 3. renderTeamHeader() refleja métricas de los 2 agentes y contadores de handoff
+    vm.state.teamOverview = {
+      agents_count: 2,
+      kill_switch: { active: false },
+      agent_1_sentinel: { auto_mode: true, total_evaluated: 10, noise_dismissed: 7, escalated: 3, avg_latency_ms: 1.8 },
+      agent_2_commander: { autonomy_mode: 'supervised', tools_count: 19, prompt_version: 'cuas-agent-v2.1' },
+      connection: {
+        sentinel_to_commander_count: 3,
+        commander_to_sentinel_count: 2,
+        recent_handoffs: [
+          {
+            direction: 'sentinel_to_commander',
+            drone_id: 'UAV-CRIT-7',
+            threat_level: 'CRITICAL',
+            latency_ms: 2.1,
+            created_at: '2026-11-30T10:00:00Z',
+          },
+        ],
+      },
+      support_orchestrator: {
+        name: 'n8n SOAR + RabbitMQ',
+        role: 'Orquestador externo de flujos/notificaciones de apoyo (no es un tercer agente).',
+      },
+    };
+    vm.renderTeamHeader();
+    assert.equal(element('sentinel-status-badge').textContent, 'ONLINE · AUTO');
+    assert.match(element('sentinel-card-metrics').textContent, /10 evaluados · 7 ruido filtrado · 3 escalados \(1\.8 ms\)/);
+    assert.match(element('team-handoff-counters').textContent, /3 escalados \(A1→A2\) · 2 consultas inversas \(A2→A1\)/);
+
+    // 4. evaluateWithSentinel() renderiza las 4 metas, latencia, botón hacia Agente 2, bitácora y escape XSS
+    element('sentinel-detection-select').value = '';
+    element('sentinel-drone-id').value = 'UAV-XSS-<script>alert(1)</script>';
+    element('sentinel-altitude').value = '178';
+    element('sentinel-speed').value = '26';
+    element('sentinel-distance').value = '30';
+    element('sentinel-class').value = 'diy_custom';
+    element('sentinel-pattern').value = 'Directo';
+    element('sentinel-confidence').value = '0.93';
+    element('sentinel-trigger-handoff').checked = true;
+
+    const evalResponse = {
+      event: {
+        id: 'ev-xss-1',
+        drone_id: 'UAV-XSS-<script>alert(1)</script>',
+        decision: 'escalated_to_commander',
+        threat_level: 'CRITICAL',
+        risk_score: 94.5,
+        latency_ms: 2.4,
+        handoff_triggered: true,
+        commander_trace_id: 'tr-handoff-1',
+        commander_session_id: 'sess-handoff-1',
+        created_at: '2026-11-30T10:05:00Z',
+        goals_summary: { reason: 'Intrusión crítica <img src=x onerror=alert(1)>' },
+      },
+      goals_status: [
+        { index: 1, goal: 'Clasificación de amenaza', status: 'BREACH', detail: 'Confianza 93%' },
+        { index: 2, goal: 'Techo operativo', status: 'BREACH', detail: '178 m > 120 m' },
+        { index: 3, goal: 'Proximidad a zona', status: 'BREACH', detail: '30 m' },
+        { index: 4, goal: 'Cero falsas alarmas', status: 'OK', detail: 'Dron confirmado <script>alert(2)</script>' },
+      ],
+      commander_response: {
+        trace_id: 'tr-handoff-1',
+        session_id: 'sess-handoff-1',
+        engine: 'langgraph',
+        provider: 'deterministic',
+        guardrails: { input_passed: true, output_passed: true },
+        output: { summary: 'Contención iniciada.', recommended_action: 'PROPONER_GEOCERCA', priority: 'CRITICAL' },
+        tools_called: ['evaluate_goal_agent', 'create_temp_geofence'],
+        handoff: { direction: 'sentinel_to_commander', from_agent: 'Agente 1 · Centinela', to_agent: 'Agente 2 · Comandante' },
+        telemetry_trace: { total_latency_ms: 12.0, spans: [] },
+      },
+    };
+
+    globalThis.fetch = async (url) => {
+      const u = String(url);
+      if (u.includes('/agent/sentinel/evaluate')) {
+        return { status: 200, ok: true, json: async () => ({ status: 'success', data: evalResponse }) };
+      }
+      if (u.includes('/agent/sentinel/events')) {
+        return { status: 200, ok: true, json: async () => ({ status: 'success', data: [evalResponse.event] }) };
+      }
+      if (u.includes('/agent/team/overview')) {
+        return { status: 200, ok: true, json: async () => ({ status: 'success', data: vm.state.teamOverview }) };
+      }
+      return { status: 200, ok: true, json: async () => ({ status: 'success', data: {} }) };
+    };
+
+    await vm.evaluateWithSentinel();
+
+    const evalDump = JSON.stringify(element('sentinel-eval-result').children);
+    assert.match(evalDump, /CRITICAL/);
+    assert.match(evalDump, /94\.5/);
+    assert.match(evalDump, /2\.4 ms/);
+    assert.match(evalDump, /Ver respuesta del Agente 2 →/);
+    const goalRows = JSON.stringify(element('sentinel-eval-result')).match(/agent-goal-row/g) || [];
+    assert.equal(goalRows.length, 4);
+    assert.match(evalDump, /<script>alert\(2\)<\/script>/);
+    assert.equal(element('sentinel-events-list').children.length, 1);
+    assert.ok(element('team-handoffs-list').children.length >= 1);
+
+    // 5. renderMessages() muestra insignia Handoff y chip de consulta a Agente 1 sin innerHTML
+    vm.renderMessages();
+    const agentBubble = element('agent-ws-messages').children.find(b =>
+      b.children?.some(c => c.className === 'agent-handoff-badge')
+    );
+    assert.ok(agentBubble, 'Burbuja escalada debe incluir .agent-handoff-badge');
+    const handoffBadge = agentBubble.children.find(c => c.className === 'agent-handoff-badge');
+    assert.match(handoffBadge.textContent, /🔗 Escalado desde Agente 1 \(Centinela\)/);
+
+    const sentinelToolChip = agentBubble.children.find(c =>
+      c.className === 'agent-tool-strip'
+    )?.children.find(ch => ch.className?.includes('sentinel-call'));
+    assert.ok(sentinelToolChip, 'Debe resaltar consulta de Agente 2 hacia Agente 1');
+    assert.match(sentinelToolChip.textContent, /🛡️ Consulta a Agente 1 \(Centinela\)/);
+  } finally {
+    Toast.show = savedToastShow;
+    globalThis.document.createElement = savedCreateEl;
+    globalThis.fetch = savedFetch;
+  }
+});

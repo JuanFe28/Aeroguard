@@ -621,6 +621,100 @@ export const AgentService = {
       sha256: res.headers.get('X-Report-Sha256') || res.headers.get('X-Content-SHA256') || '',
     };
   },
+  async getTeamOverview() {
+    if (MockService.enabled) {
+      return {
+        status: 'success',
+        data: {
+          agents_count: 2,
+          kill_switch: { active: false, reason: null },
+          agent_1_sentinel: {
+            agent_id: 'sentinel',
+            name: 'Agente 1 · Centinela',
+            classification: 'Basado en Objetivos + ML + Reactivo',
+            execution_mode: 'Automático (0 tokens LLM · < 5 ms)',
+            auto_mode: true,
+            status: 'online',
+            total_evaluated: 0,
+            noise_dismissed: 0,
+            monitored: 0,
+            escalated: 0,
+            handoffs_completed: 0,
+            avg_latency_ms: 0.0,
+            route_hash: '#/agent?tab=sentinel',
+          },
+          agent_2_commander: {
+            agent_id: 'commander',
+            name: 'Agente 2 · Comandante Táctico',
+            classification: 'Deliberativo, Proactivo y Adaptativo (LangGraph + RAG + MCP)',
+            execution_mode: 'Semiautomático HITL',
+            autonomy_mode: 'supervised',
+            status: 'supervised',
+            llm_provider: 'deterministic',
+            prompt_version: 'cuas-agent-v2.1',
+            tools_count: 19,
+            total_runs: 0,
+            pending_hitl: 0,
+            avg_latency_ms: 0.0,
+            route_hash: '#/agent?tab=commander',
+          },
+          connection: {
+            forward_label: 'Escalado automático (Handoff): Agente 1 → Agente 2',
+            reverse_label: 'Verificación de metas: Agente 2 → Agente 1',
+            sentinel_to_commander_count: 0,
+            commander_to_sentinel_count: 0,
+            recent_handoffs: [],
+            route_hash: '#/agent?tab=handoffs',
+          },
+          support_orchestrator: {
+            name: 'n8n SOAR + RabbitMQ',
+            role: 'Orquestador externo de flujos/notificaciones de apoyo (no es un tercer agente).',
+          },
+        },
+      };
+    }
+    return http.get('/agent/team/overview');
+  },
+  async getSentinelEvents(limit = 20) {
+    if (MockService.enabled) {
+      return { status: 'success', data: [] };
+    }
+    return http.get('/agent/sentinel/events', { limit });
+  },
+  async evaluateSentinel(payload) {
+    if (MockService.enabled) {
+      return {
+        status: 'success',
+        data: {
+          event: {
+            id: 'mock-sentinel-1',
+            drone_id: payload?.telemetry?.drone_id || 'UAV-DEMO',
+            decision: 'auto_dismissed_noise',
+            threat_level: 'LOW',
+            risk_score: 18.5,
+            handoff_triggered: false,
+            latency_ms: 1.2,
+          },
+          goals_status: [],
+          handoff_blocked_by_kill_switch: false,
+          commander_response: null,
+        },
+      };
+    }
+    return http.post('/agent/sentinel/evaluate', payload);
+  },
+  async setSentinelAutoMode(enabled) {
+    if (MockService.enabled) {
+      return { status: 'success', data: { enabled: Boolean(enabled), updated_by: 'admin' } };
+    }
+    return http.put('/agent/sentinel/auto-mode', { enabled: Boolean(enabled) });
+  },
+  async runTeamDemoFlow(scenario = 'critical_handoff') {
+    if (MockService.enabled) {
+      return { status: 'success', data: { scenario, summary: 'Demo multi-agente ejecutada.', event: {}, commander_response: null } };
+    }
+    return http.post('/agent/team/demo-flow', { scenario });
+  },
 };
 
 // ============================================================

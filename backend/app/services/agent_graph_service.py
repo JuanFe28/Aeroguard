@@ -105,6 +105,7 @@ class AgentGraphState(TypedDict, total=False):
     consecutive_tool_errors: int
     circuit_breaker_tripped: bool
     token_budget_exceeded: bool
+    handoff: Optional[dict[str, Any]]
     proposed_actions: list[dict[str, Any]]
     executed_actions: list[dict[str, Any]]
     artifacts: list[dict[str, Any]]
@@ -334,6 +335,17 @@ async def _node_perceive(state: AgentGraphState, config: RunnableConfig) -> dict
         input_summary=f"query={_truncate_clean(str(state.get('query', '')), 100)} | role={state.get('user_role', 'analyst')}",
         output_summary=f"autonomy={autonomy_mode}, kill_switch={ks_active}, ltm={len(ltm)}",
     )
+    handoff_data = state.get("handoff")
+    if isinstance(handoff_data, Mapping):
+        spans = _append_span(
+            spans,
+            span="handoff:sentinel->commander",
+            status="ok",
+            duration_ms=0.1,
+            detail=str(handoff_data.get("reason") or "Escalamiento desde Agente 1 (Centinela)"),
+            input_summary=f"from={handoff_data.get('from_agent', 'Agente 1 · Centinela')}",
+            output_summary=f"to={handoff_data.get('to_agent', 'Agente 2 · Comandante')}",
+        )
     return {
         "memory_history": ctx["history"],
         "context_summary": ctx["context_summary"],
@@ -1796,6 +1808,7 @@ async def _node_execute_tools(state: AgentGraphState, config: RunnableConfig) ->
     cb_tripped = bool(state.get("circuit_breaker_tripped", False))
     ind_detected = bool(state.get("indirect_injection_detected", False))
     ind_findings = list(state.get("indirect_injection_findings") or [])
+    handoff_state = dict(state["handoff"]) if isinstance(state.get("handoff"), Mapping) else None
 
     output_key_map = {
         "get_operational_snapshot": "operational_snapshot",
@@ -1892,6 +1905,20 @@ async def _node_execute_tools(state: AgentGraphState, config: RunnableConfig) ->
             span_detail = "ejecutado autónomo"
         elif res.get("executed"):
             span_detail = "ejecutado"
+        elif name == "evaluate_goal_agent" and res.get("ok"):
+            span_detail = f"Agente 1 (Centinela) consultado · {res.get('action', 'MONITOREAR')}"
+            if handoff_state is None:
+                handoff_state = {
+                    "direction": "commander_to_sentinel",
+                    "from_agent": "Agente 2 · Comandante",
+                    "to_agent": "Agente 1 · Centinela",
+                    "reason": "Verificación determinista de metas tácticas",
+                    "goals_summary": {
+                        "action": res.get("action"),
+                        "priority": res.get("priority"),
+                        "explanation": res.get("explanation"),
+                    },
+                }
         elif res.get("ok"):
             span_detail = "ok"
         else:
@@ -1944,6 +1971,7 @@ async def _node_execute_tools(state: AgentGraphState, config: RunnableConfig) ->
         "circuit_breaker_tripped": cb_tripped,
         "indirect_injection_detected": ind_detected,
         "indirect_injection_findings": ind_findings[:10],
+        "handoff": handoff_state,
         "iteration": int(state.get("iteration", 0)) + 1,
         "node_latencies_ms": lat,
         "spans": spans,
@@ -2067,12 +2095,15 @@ async def _node_persist_and_trace(state: AgentGraphState, config: RunnableConfig
                 metadata_json={"role": state["user_role"], "proactive": bool(state.get("proactive", False))},
             )
         )
+        msg_meta = dict(final_out)
+        if state.get("handoff"):
+            msg_meta["handoff"] = state.get("handoff")
         db.add(
             AgentMessage(
                 session_id=session_id,
                 sender="agent" if state.get("guardrail_in_passed") and state.get("guardrail_out_passed") else "guardrail",
                 content=str(final_out.get("summary", "")),
-                metadata_json=final_out,
+                metadata_json=msg_meta,
             )
         )
         await compact_session_if_needed(db, session_id=session_id)
@@ -2223,6 +2254,7 @@ class AgentGraphService:
         dispatch_event: bool = False,
         proactive: bool = False,
         force_deterministic: bool = False,
+        handoff_from_sentinel: Optional[Mapping[str, Any]] = None,
         db: Optional[AsyncSession] = None,
     ) -> dict[str, Any]:
         initial_state: AgentGraphState = {
@@ -2252,6 +2284,7 @@ class AgentGraphService:
             "consecutive_tool_errors": 0,
             "circuit_breaker_tripped": False,
             "token_budget_exceeded": False,
+            "handoff": dict(handoff_from_sentinel) if isinstance(handoff_from_sentinel, Mapping) else None,
             "prompt_tokens": 0,
             "completion_tokens": 0,
             "synthesis_attempted": False,
@@ -2319,6 +2352,7 @@ class AgentGraphService:
                 "budget_capped": bool(final_state.get("token_budget_exceeded", False)),
                 "estimated_cost_usd": round(float(final_state.get("estimated_cost_usd") or 0.0), 6),
             },
+            "handoff": final_state.get("handoff"),
             "ui_effects": _compute_ui_effects(final_state),
         }
 
@@ -2556,6 +2590,7 @@ async def run_proactive_critical_response(incident_context: Mapping[str, Any]) -
                 zone=zone,
                 dispatch_event=bool(incident_context.get("dispatch_soar", False)),
                 proactive=True,
+                handoff_from_sentinel=incident_context.get("handoff_from_sentinel"),
                 db=db,
             )
             await db.commit()
@@ -2573,6 +2608,7 @@ async def run_proactive_critical_response(incident_context: Mapping[str, Any]) -
                     "autonomy_mode": result.get("autonomy_mode", "supervised"),
                     "trace_id": result.get("trace_id"),
                     "session_id": result.get("session_id"),
+                    "handoff": result.get("handoff"),
                     "output": result.get("output"),
                     "proposed_actions": result.get("proposed_actions") or [],
                     "executed_actions": result.get("executed_actions") or [],

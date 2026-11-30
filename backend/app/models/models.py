@@ -530,3 +530,24 @@ class AgentAction(Base):
     created_at     = Column(DateTime(timezone=True), default=utcnow, nullable=False)
     decided_at     = Column(DateTime(timezone=True), nullable=True)
 
+
+class SentinelEvent(Base):
+    """Registro de evaluaciones automáticas/manuales del Agente 1 (Centinela) y sus handoffs al Agente 2."""
+
+    __tablename__ = "sentinel_events"
+
+    id                   = Column(UUID(as_uuid=False), primary_key=True, default=new_uuid)
+    detection_id         = Column(UUID(as_uuid=False), ForeignKey("detections.id", ondelete="SET NULL"), nullable=True, index=True)
+    drone_id             = Column(String(64), nullable=False, default="UAV-SENTINEL")
+    trigger_source       = Column(String(32), nullable=False, default="manual_eval", index=True)
+    decision             = Column(String(32), nullable=False, default="monitor_normal", index=True)
+    threat_level         = Column(String(24), nullable=False, default="LOW")
+    risk_score           = Column(Float, nullable=False, default=0.0)
+    goals_summary_json   = Column(JSON, default=dict)
+    handoff_triggered    = Column(Boolean, nullable=False, default=False, index=True)
+    commander_trace_id   = Column(UUID(as_uuid=False), ForeignKey("agent_traces.id", ondelete="SET NULL"), nullable=True, index=True)
+    commander_session_id = Column(UUID(as_uuid=False), ForeignKey("agent_sessions.id", ondelete="SET NULL"), nullable=True)
+    latency_ms           = Column(Float, nullable=False, default=0.0)
+    created_at           = Column(DateTime(timezone=True), default=utcnow, nullable=False, index=True)
+
+
