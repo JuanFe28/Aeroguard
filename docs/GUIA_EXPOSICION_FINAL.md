@@ -32,11 +32,13 @@ Prototipo académico de monitoreo civil y análisis administrativo de eventos si
 - **¿Por qué son agentes?** Perciben datos, deciden con reglas/herramientas y actúan dentro de límites; el segundo mantiene memoria, usa herramientas y razona con un LLM o fallback determinista.
 - **¿Diferencia con un chatbot?** Ejecutan ciclos de decisión, consultan datos reales de la BD y registran trazas verificables; no solo generan texto.
 - **¿Qué pasa si falla el modelo?** La aplicación sigue operando en modo determinista y la interfaz lo indica; no se oculta el fallback.
-- **¿LangGraph/RAG/MCP?** LangGraph orquesta el ciclo del Agente 2; RAG recupera documentación; MCP expone herramientas/recursos; LLMOps registra trazas, costo, latencia y evaluación.
-- **Limitaciones:** datos sintéticos, sin operación real, sin proveedor LLM de pago, RAG con backend NumPy si falta Qdrant y evaluación académica, no certificación operativa.
+- **¿LangGraph/RAG/MCP?** LangGraph orquesta el ciclo del Agente 2 (verificado en vivo como `engine=langgraph`); RAG recupera documentación desde Qdrant embebido (`vector_backend=qdrant_embedded`), con NumPy como respaldo; MCP expone herramientas/recursos; LLMOps registra trazas, costo, latencia y evaluación.
+- **Limitaciones:** datos sintéticos, sin operación real, sin proveedor LLM de pago (modo determinista declarado), fallbacks NumPy/secuencial disponibles y evaluación académica, no certificación operativa.
 
 ## 6. Evidencias
 - Capturas: `docs/evidencias_entrega/`.
 - Arquitectura: `docs/ARQUITECTURA_AGENTES_IA.md`.
 - Estado técnico: `docs/ESTADO_TRABAJO_IA.md`.
-- Pruebas: backend `pytest backend/tests -q`; frontend `node --test tests/frontend_qa.test.js tests/agent_ui.test.js`.
+- Matriz de requisitos: `docs/MATRIZ_REQUISITOS_AGENTES.md`.
+- Pruebas: backend `pytest backend/tests -q` (**220 passed**); frontend `node --test tests/*.test.js` (**24 passed**).
+- Análisis estático: Bandit sobre `backend/app` (**0 high, 0 medium, 7 low** documentados).

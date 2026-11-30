@@ -122,6 +122,9 @@ postman/collections/New Collection/
 docs/evidencias/TEST-03/*_antes.txt
 docs/evidencias/TEST-03/*_antes.xml
  
+# --- Entornos locales del sistema (nunca versionar) ---
+.local/
+
 # --- Data Mining Artifacts ---
 data_mining/data/*.csv
 !data_mining/data/aeroguard_lote_adicional_120000.csv
