@@ -135,10 +135,12 @@ flowchart LR
 ```
 
 ### Guía de Acceso Directo en la Interfaz Web (`#/agent` y `#/dashboard`)
-- **Acceso desde barra lateral (`app.js`):**
-  - **`🛡️ Agente 1 · Centinela`** -> `#/agent?tab=sentinel` (evaluador de las 4 metas + ML, presets *Ave*, *Vuelo Normal*, *Intrusión Crítica*, interruptor **Modo Automático** y bitácora en vivo de descartes y escalamientos).
-  - **`🧠 Agente 2 · Comandante`** -> `#/agent?tab=commander` (chat C-UAS multi-turno, tarjetas HITL con mapas/geocercas, spans de ejecución y panel **Sistema / LLMOps / Eval / MCP**).
-  - **Pestaña **`🔗 Handoffs y Equipo`** en `#/agent?tab=handoffs`:** panel comparativo de ambos agentes, botones de demostración **1-clic** (**`🕊️ Demo Agente 1: Ruido/Ave (0 tokens)`** y **`🚨 Demo 2 Agentes: Escalamiento Centinela -> Comandante`**), línea de tiempo bidireccional (`sentinel_to_commander` y `commander_to_sentinel`) y tarjeta explícita del orquestador externo de apoyo (`n8n SOAR + RabbitMQ`).
+- **Acceso unificado desde barra lateral (`app.js`):**
+  - Un único elemento de menú **`🤖 Agentes`** (`#/agent`), desde donde se selecciona visualmente cuál agente usar mediante las 2 tarjetas superiores o las pestañas:
+    - **`🛡️ Agente 1 · Centinela`** (`#/agent?tab=sentinel`): flujo guiado en 2 pasos (elegir caso *Ave*, *Vuelo seguro* o *Intrusión >120 m*, pulsar *Evaluar*) y sección desplegable avanzada para ajustar parámetros técnicos o elegir una detección real de la BD.
+    - **`🧠 Agente 2 · Comandante`** (`#/agent?tab=commander`): chat C-UAS en español, 4 botones rápidos claros, mapa en vivo, aprobaciones HITL, memoria y panel avanzado.
+    - **`🔗 Cómo trabajan juntos`** (`#/agent?tab=handoffs`): explicación simple del flujo automático + historial de escalamientos y tarjeta aclaratoria de `n8n SOAR + RabbitMQ` como orquestador externo de apoyo.
+  - Botones de prueba en 1 clic en la sub-barra: **`🐦 Probar filtro (Ave)`** y **`🚨 Probar paso 1 → 2`**.
 - **Acceso rápido desde `#/dashboard` (`dashboard.view.js`):**
   - El módulo *Laboratorio de Agente por Objetivos* enlaza directamente a **`🛡️ Abrir Agente 1 (Centinela)`** (`#/agent?tab=sentinel`) y el *Monitor Inteligente* enlaza a **`🧠 Abrir Agente 2`** (`#/agent?tab=commander`).
 

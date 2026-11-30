@@ -590,18 +590,17 @@ test('organización multi-agente expone acceso directo a Agente 1 y Agente 2, ev
   try {
     globalThis.document.createElement = makeRichEl;
 
-    // 1. Menú lateral y Dashboard enlazan directamente ambos agentes y las plantillas exponen los nuevos selectores
+    // 1. Menú lateral muestra un solo acceso 'Agentes', Dashboard enlaza ambos y AgentView expone el selector simplificado
     const navOp = Layout._getNavItems('operator').flatMap(s => s.items || []);
     const navAn = Layout._getNavItems('analyst').flatMap(s => s.items || []);
     for (const items of [navOp, navAn]) {
-      const sItem = items.find(i => i.id === 'agent-sentinel');
-      const cItem = items.find(i => i.id === 'agent');
-      assert.ok(sItem, 'Sidebar debe incluir acceso directo a Agente 1');
-      assert.equal(sItem.path, '#/agent?tab=sentinel');
-      assert.match(sItem.label, /Agente 1.*Centinela/);
-      assert.ok(cItem, 'Sidebar debe incluir acceso directo a Agente 2');
-      assert.equal(cItem.path, '#/agent?tab=commander');
-      assert.match(cItem.label, /Agente 2.*Comandante/);
+      const aItem = items.find(i => i.id === 'agent');
+      assert.equal(items.filter(i => i.matchPath === '#/agent').length, 1, 'Sidebar debe tener un solo menú Agentes');
+      assert.ok(aItem, 'Sidebar debe incluir el menú unificado Agentes');
+      assert.equal(aItem.path, '#/agent');
+      assert.equal(aItem.label, 'Agentes');
+      assert.equal(Layout._isNavItemActive(aItem, '#/agent?tab=sentinel'), true);
+      assert.equal(Layout._isNavItemActive(aItem, '#/agent?tab=commander'), true);
     }
 
     const dashTpl = new DashboardView()._template();
@@ -613,20 +612,26 @@ test('organización multi-agente expone acceso directo a Agente 1 y Agente 2, ev
       'agent-team-header',
       'agent-view-sentinel',
       'agent-view-handoffs',
+      'sentinel-preset-summary',
       'btn-sentinel-evaluate',
       'btn-demo-sentinel-bird',
       'btn-demo-team-handoff',
     ]) {
       assert.ok(wsTpl.includes(`id="${reqId}"`), `AgentView debe incluir #${reqId}`);
     }
+    assert.ok(wsTpl.includes('class="agent-advanced-details"'), 'Debe ocultar ajustes técnicos en secciones plegables');
 
-    // 2. applyRouteQuery({ tab: 'sentinel' }) cambia a la vista de Agente 1 y oculta Agente 2
+    // 2. applyRouteQuery({ tab: 'sentinel' }) cambia a la vista de Agente 1 y applySentinelPreset actualiza el resumen
     const vm = new AgentWorkspaceViewModel();
     vm.applyRouteQuery({ tab: 'sentinel' });
     assert.equal(vm.state.workspaceView, 'sentinel');
     assert.equal(element('agent-view-sentinel').hidden, false);
     assert.equal(element('agent-view-commander').hidden, true);
     assert.equal(element('agent-view-handoffs').hidden, true);
+
+    vm.applySentinelPreset('critical');
+    assert.equal(element('sentinel-altitude').value, '175');
+    assert.match(element('sentinel-preset-summary').textContent, /Intrusión crítica/);
 
     // 3. renderTeamHeader() refleja métricas de los 2 agentes y contadores de handoff
     vm.state.teamOverview = {

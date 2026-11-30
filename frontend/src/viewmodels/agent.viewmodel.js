@@ -585,10 +585,20 @@ export class AgentWorkspaceViewModel {
       });
     });
 
-    document.getElementById('btn-open-agent-sentinel')?.addEventListener?.('click', () => {
+    document.getElementById('btn-open-agent-sentinel')?.addEventListener?.('click', (e) => {
+      e?.stopPropagation?.();
       this.switchWorkspaceView('sentinel');
     });
-    document.getElementById('btn-open-agent-commander')?.addEventListener?.('click', () => {
+    document.getElementById('btn-open-agent-commander')?.addEventListener?.('click', (e) => {
+      e?.stopPropagation?.();
+      this.switchWorkspaceView('commander');
+    });
+    document.getElementById('agent-team-card-sentinel')?.addEventListener?.('click', (e) => {
+      if (e?.target?.closest?.('button')) return;
+      this.switchWorkspaceView('sentinel');
+    });
+    document.getElementById('agent-team-card-commander')?.addEventListener?.('click', (e) => {
+      if (e?.target?.closest?.('button')) return;
       this.switchWorkspaceView('commander');
     });
 
@@ -657,9 +667,36 @@ export class AgentWorkspaceViewModel {
 
   applySentinelPreset(presetKey) {
     const presets = {
-      bird: { drone_id: 'BIO-AVE-01', altitude: '42', speed: '5', distance: '320', cls: 'bird_false_pos', pattern: 'Erratico', conf: '0.45' },
-      normal: { drone_id: 'UTM-2026-02', altitude: '85', speed: '9', distance: '280', cls: 'quadcopter', pattern: 'Patrullaje', conf: '0.88' },
-      critical: { drone_id: 'UAV-INTRUSO-99', altitude: '175', speed: '26', distance: '45', cls: 'diy_custom', pattern: 'Directo', conf: '0.94' },
+      bird: {
+        drone_id: 'BIO-AVE-01',
+        altitude: '42',
+        speed: '5',
+        distance: '320',
+        cls: 'bird_false_pos',
+        pattern: 'Erratico',
+        conf: '0.45',
+        summary: 'Caso listo: Ave inofensiva (42 m, lejos de zona) → se espera descarte automático sin alarmas.',
+      },
+      normal: {
+        drone_id: 'UTM-2026-02',
+        altitude: '85',
+        speed: '9',
+        distance: '280',
+        cls: 'quadcopter',
+        pattern: 'Patrullaje',
+        conf: '0.88',
+        summary: 'Caso listo: Vuelo normal UTM (85 m, dentro de regla) → monitoreo preventivo sin escalamiento.',
+      },
+      critical: {
+        drone_id: 'UAV-INTRUSO-99',
+        altitude: '175',
+        speed: '26',
+        distance: '45',
+        cls: 'diy_custom',
+        pattern: 'Directo',
+        conf: '0.94',
+        summary: 'Caso listo: Intrusión crítica (175 m > 120 m, 45 m de geocerca) → escalará al Agente 2.',
+      },
     };
     const p = presets[presetKey];
     if (!p) return;
@@ -672,6 +709,15 @@ export class AgentWorkspaceViewModel {
     setVal('sentinel-class', p.cls);
     setVal('sentinel-pattern', p.pattern);
     setVal('sentinel-confidence', p.conf);
+    const summaryEl = document.getElementById('sentinel-preset-summary');
+    if (summaryEl) summaryEl.textContent = p.summary;
+    const presetBtns = typeof document.querySelectorAll === 'function'
+      ? document.querySelectorAll('[data-sentinel-preset]')
+      : [];
+    presetBtns.forEach?.((btn) => {
+      const k = btn.getAttribute?.('data-sentinel-preset');
+      btn.classList?.toggle?.('active', k === presetKey);
+    });
   }
 
   async toggleSentinelAutoMode() {
