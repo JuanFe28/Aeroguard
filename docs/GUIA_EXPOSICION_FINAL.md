@@ -3,7 +3,8 @@
 ## 1. Inicio
 1. Doble clic en `INICIAR_AEROGUARD.bat` (raíz del proyecto).
 2. Abre `http://127.0.0.1:3000`.
-3. Credenciales de demostración: usuario `admin`, contraseña `Admin@12345`.
+3. Credenciales de demostración: usuario `admin`, contraseña `Admin@12345` (con `@`).
+   - Son las únicas credenciales de la app real. `Admin123!` pertenece al modo simulado y no funciona aquí.
    - Solo válidas en la base local de demostración. No usar en producción.
 4. API/Swagger: `http://127.0.0.1:8000/docs`.
 

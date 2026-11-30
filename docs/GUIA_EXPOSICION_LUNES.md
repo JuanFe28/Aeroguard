@@ -24,16 +24,18 @@ El mapa usa bibliotecas y teselas de Internet: comprobar la conexión antes
 de exponer. Las pruebas de API trabajan con SQLite temporal y no necesitan
 PostgreSQL, RabbitMQ ni servicios de IA externos.
 
-La interfaz existente está en **modo demo con datos simulados**. El recorrido
-Selenium verifica ese flujo de interfaz; PyTest y Postman prueban la API real.
+La interfaz se autentica contra la API real; no usa credenciales simuladas.
+El modo de datos simulados (`AEROGUARD_DEMO_MODE=true`) no se utiliza en la
+demostración ni en las evidencias.
 
 | Dónde se inicia sesión | Usuario | Contraseña local |
 | --- | --- | --- |
-| Interfaz demo / Selenium | admin | `Admin123!` |
-| API / Postman / SQLite inicial | admin | `Admin@12345` |
+| Interfaz web / Selenium / API / Postman | admin | `Admin@12345` |
 
-Estas credenciales pertenecen al prototipo local. La API conserva su semilla
-en `tmp/expo/aeroguard.db`; las pruebas usan otra base temporal, independiente.
+`Admin123!` era una credencial del modo simulado y **no funciona** en la
+aplicación real. Estas credenciales pertenecen al prototipo local. La API
+conserva su semilla en `tmp/expo/aeroguard.db`; las pruebas usan otra base
+temporal, independiente.
 
 ## Los tres comandos, en este orden
 
